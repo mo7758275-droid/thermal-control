@@ -18,7 +18,7 @@ FAN_ON = 40.0
 FAN_OFF = 38.0
 FAULT = 48.0
 MAX_DIFFERENCE = 5.0  # provisional independent veto
-SENSOR_CALIBRATION_OFFSET = 7.0  # Use only after independent calibration is verified.
+SENSOR_CALIBRATION_OFFSET = 0.0  # Raw reference; verify against an independent thermometer before use.
 RESPONSE_STEP = 0.5
 UNIT = '°C'
 
@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':23,'sensor_calibration_offset':SENSOR_CALIBRATION_OFFSET})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':24,'sensor_calibration_offset':SENSOR_CALIBRATION_OFFSET})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
