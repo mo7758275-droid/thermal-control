@@ -8,24 +8,15 @@ DASHBOARD_TOKEN = os.getenv('DASHBOARD_TOKEN', '')
 lock = threading.Lock()
 latest = None
 pending = None
-manual_mode = None
-manual_until = 0.0
-manual_started = False
 vision_lock = threading.Lock()
-TARGET = 40.0
-HEATER_ON_BELOW = 40.0
-FAN_ON = 40.0
-FAN_OFF = 38.0
+TARGET = 35.0
+HEATER_ON_BELOW = 35.0
+FAN_ON = 35.0
+FAN_OFF = 34.0
 FAULT = 48.0
 MAX_DIFFERENCE = 5.0  # provisional independent veto
-SENSOR_CALIBRATION_OFFSET = 0.0  # Raw reference; verify against an independent thermometer before use.
 RESPONSE_STEP = 0.5
 UNIT = '°C'
-
-def calibrated_reference(raw):
-    if type(raw) not in (int, float) or not math.isfinite(raw) or not -55 <= raw <= 125:
-        return None
-    return round(raw + SENSOR_CALIBRATION_OFFSET, 4)
 
 def thermal_decision(t, previous='idle'):
     if t is None or not 0 <= t <= 100:
@@ -52,15 +43,8 @@ def demand_details(t, fault=False):
     if t is None or not 0 <= t < FAULT: return 'fault', 0, 'reference_invalid_or_hot'
     if vision_value is None or remain <= 0: return 'unknown', 0, 'camera_missing_or_stale'
     if vision_value >= FAULT: return 'fault', 0, 'camera_overtemperature'
-    calibrated = calibrated_reference(t)
-    # Retain raw validity checks above; corrected reference must also be safe.
-    if calibrated is None or not 0 <= calibrated < FAULT:
-        return 'fault', 0, 'calibrated_reference_invalid_or_hot'
-    if abs(vision_value-calibrated)>MAX_DIFFERENCE:
-        return 'fault', 0, 'camera_reference_mismatch'
-    # Neither correction nor comparison may postpone the original cutoff.
-    if vision_previous == 'heater' and max(t, calibrated) >= TARGET:
-        return 'idle', max(0,int(remain*1000)), 'reference_heat_cutoff'
+    if abs(vision_value-t)>MAX_DIFFERENCE: return 'fault', 0, 'camera_reference_mismatch'
+    if vision_previous == 'heater' and t >= TARGET: return 'idle', max(0,int(remain*1000)), 'reference_heat_cutoff'
     if vision_previous not in ('heater','fan','idle'): return 'fault', 0, 'camera_invalid_demand'
     return vision_previous, max(0,int(remain*1000)), 'fresh_camera'
 
@@ -90,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':24,'sensor_calibration_offset':SENSOR_CALIBRATION_OFFSET})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':25})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -134,14 +118,10 @@ class Handler(BaseHTTPRequestHandler):
                     result['decision']={'heater':'Heating requested (hardware interlocks apply)','fan':'Cooling requested','idle':'Hold / idle','fault':'FAULT - stop test'}[vision_previous]
                     if s and s['temperature'] is not None:
                         result['difference']=round(abs(gauge-s['temperature']),2)
-                        result['reference_raw']=s['temperature']
-                        result['reference_calibrated']=calibrated_reference(s['temperature'])
-                        result['calibrated_difference']=round(abs(gauge-result['reference_calibrated']),2) if result['reference_calibrated'] is not None else None
-                        result['calibration_offset']=SENSOR_CALIBRATION_OFFSET
                         demand,_,reason=demand_details(s['temperature'],s.get('fault_latched',False))
                         result['control_reason']=reason
                         if demand=='fault': result['decision']='Outputs OFF: '+reason.replace('_',' ')
-                        elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: raw or calibrated DS18B20 cutoff at 40 C'
+                        elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: DS18B20 cutoff at 35 C'
                     result['max_difference']=MAX_DIFFERENCE
                     result['sensor_available']=bool(s and s['temperature'] is not None)
             return self.reply(200,result)
@@ -151,14 +131,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503,{'error':'Model unavailable; check Railway logs'})
         finally: vision_lock.release()
     def do_POST(self):
-        global latest,pending,vision_epoch,vision_value,vision_stamp,vision_previous,manual_mode,manual_until,manual_started
+        global latest,pending,vision_epoch,vision_value,vision_stamp,vision_previous
         path=urlsplit(self.path).path
         if path == '/api/vision': return self.vision()
         if path == '/api/vision/stop':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock:
                 vision_epoch+=1; vision_value=None; vision_stamp=0; vision_previous='idle'
-                manual_mode=None; manual_until=0; manual_started=False
                 pending=('off',time.monotonic()+10)
             return self.reply(200,{'ok':True})
         if path not in ('/api/telemetry','/api/command'): return self.reply(404,{'error':'Not found'})
@@ -172,19 +151,14 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,OSError): return self.reply(400,{'error':'Invalid JSON'})
         if path=='/api/command':
             mode=p.get('mode')
-            if mode not in ('off','auto','heater','fan'): return self.reply(400,{'error':'Unknown mode'})
+            if mode not in ('off','auto'): return self.reply(400,{'error':'Use ON (automatic control) or OFF; no manual heating override'})
             with lock:
-                if mode != 'off':
+                if mode=='auto':
                     if latest is None or time.time()-latest['timestamp']>10 or latest['hardware_enabled'] is not True:
                         return self.reply(409,{'error':'Pico not ready'})
                     demand,remain,reason=demand_details(latest['temperature'],latest.get('fault_latched',False))
                     if demand not in ('heater','fan','idle') or remain<1500:
-                        return self.reply(409,{'error':'Blocked: '+reason+'; fresh matching readings required'})
-                    if mode=='heater' and (demand!='heater' or not latest['heater_enabled']):
-                        return self.reply(409,{'error':'Heater blocked: safe heating demand and hardware permission required'})
-                manual_mode=mode if mode in ('heater','fan') else None
-                manual_until=time.monotonic()+15 if manual_mode else 0
-                manual_started=False
+                        return self.reply(409,{'error':'ON blocked: '+reason+'; fresh matching readings required'})
                 pending=(mode,time.monotonic()+10)
             return self.reply(200,{'ok':True,'queued':mode})
         try:
@@ -214,27 +188,7 @@ class Handler(BaseHTTPRequestHandler):
             latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'heater_enabled':heater_enabled,'paused':paused,'requested':requested,'fault_latched':fault,'response_seconds':response,'boot_id':boot_id,'uptime_ms':uptime,**boot_timing,'timestamp':time.time()}
             demand,lease_ms,reason=demand_details(t,fault)
             mode='none'
-            if manual_mode:
-                remaining=int((manual_until-time.monotonic())*1000)
-                if (remaining<1500 or not enabled or fault or demand not in ('heater','fan','idle')
-                    or lease_ms<1500 or (manual_started and paused)
-                    or (manual_mode=='heater' and (demand!='heater' or not heater_enabled))):
-                    # Latch the manual stop until an explicit new command; never fall through to auto.
-                    manual_mode='stopped'; pending=None
-                    mode='off'; demand='unknown'; lease_ms=0; reason='manual_stopped'
-                elif manual_mode=='stopped':
-                    mode='off'; demand='unknown'; lease_ms=0; reason='manual_stopped'
-                else:
-                    demand=manual_mode; lease_ms=min(lease_ms,remaining); reason='manual_'+manual_mode
-                    if pending:
-                        wanted,expiry=pending; pending=None
-                        if not manual_started and wanted==manual_mode and time.monotonic()<=expiry:
-                            mode='auto'; manual_started=True
-                        else:
-                            manual_mode='stopped'; mode='off'; demand='unknown'; lease_ms=0; reason='manual_stopped'
-                    elif not manual_started:
-                        manual_mode='stopped'; mode='off'; demand='unknown'; lease_ms=0; reason='manual_stopped'
-            elif pending:
+            if pending:
                 wanted,expiry=pending; pending=None
                 if time.monotonic()<=expiry and (wanted=='off' or (wanted=='auto' and enabled and not fault and demand in ('heater','fan','idle') and lease_ms>=1500)):
                     mode=wanted
