@@ -14,7 +14,7 @@ HEATER_ON_BELOW = 40.0
 FAN_ON = 40.0
 FAN_OFF = 38.0
 FAULT = 48.0
-MAX_DIFFERENCE = 15.0  # provisional independent veto
+MAX_DIFFERENCE = 5.0  # provisional independent veto
 RESPONSE_STEP = 0.5
 UNIT = '°C'
 
