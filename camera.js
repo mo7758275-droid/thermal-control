@@ -1,105 +1,21 @@
-/* Camera preview only. No camera data leaves the browser. */
+'use strict';
 (() => {
-  'use strict';
-  const video = document.getElementById('gaugeVideo');
-  const placeholder = document.getElementById('cameraPlaceholder');
-  const select = document.getElementById('cameraSelect');
-  const start = document.getElementById('cameraStart');
-  const stop = document.getElementById('cameraStop');
-  const status = document.getElementById('cameraStatus');
-  const message = document.getElementById('cameraMessage');
-  const media = navigator.mediaDevices;
-  let stream = null;
-  let generation = 0;
-  let busy = false;
-
-  function showState(kind, label, detail) {
-    status.dataset.status = kind;
-    status.textContent = label;
-    message.textContent = detail;
-  }
-  function syncControls() {
-    start.disabled = busy || !!stream || !media?.getUserMedia;
-    stop.disabled = !busy && !stream;
-    select.disabled = busy || !!stream;
-  }
-  function releaseStream() {
-    const old = stream;
-    stream = null;
-    if (old) old.getTracks().forEach(track => track.stop());
-    video.pause();
-    video.srcObject = null;
-    video.hidden = true;
-    placeholder.hidden = false;
-  }
-  function stopCamera(detail = 'Camera stopped. Press Start Camera to restart.') {
-    generation++;
-    busy = false;
-    releaseStream();
-    showState('idle', 'Camera off', detail);
-    syncControls();
-  }
-  async function listCameras(preferred = select.value) {
-    if (!media?.enumerateDevices) return;
-    try {
-      const devices = (await media.enumerateDevices()).filter(d => d.kind === 'videoinput');
-      const options = [new Option('Default camera', '')];
-      devices.forEach((device, i) => {
-        if (device.deviceId) options.push(new Option(device.label || `Camera ${i + 1}`, device.deviceId));
-      });
-      select.replaceChildren(...options);
-      if (options.some(o => o.value === preferred)) select.value = preferred;
-    } catch { /* permission and availability are checked on Start */ }
-  }
-  async function startCamera() {
-    if (busy || stream || !media?.getUserMedia) return;
-    const gen = ++generation;
-    busy = true;
-    const deviceId = select.value;
-    syncControls();
-    showState('loading', 'Starting…', 'Allow camera access in your browser if prompted.');
-    try {
-      const input = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 25, max: 30 } };
-      if (deviceId) input.deviceId = { exact: deviceId };
-      const next = await media.getUserMedia({ video: input, audio: false });
-      if (gen !== generation) { next.getTracks().forEach(t => t.stop()); return; }
-      stream = next;
-      video.srcObject = stream;
-      video.hidden = false;
-      placeholder.hidden = true;
-      const track = stream.getVideoTracks()[0];
-      track.addEventListener('ended', () => {
-        if (gen === generation) stopCamera('Camera disconnected. Reconnect it and start again.');
-      });
-      await video.play();
-      if (gen !== generation) return;
-      const settings = track.getSettings();
-      const dimensions = settings.width && settings.height ? ` · ${settings.width} × ${settings.height}` : '';
-      showState('live', 'Live', (track.label || 'Camera connected') + dimensions);
-      await listCameras(settings.deviceId || deviceId);
-    } catch (err) {
-      if (gen !== generation) return;
-      releaseStream();
-      const hints = {
-        NotAllowedError: 'Camera permission denied. Allow camera access in the site settings and retry.',
-        NotFoundError: 'No camera found. Plug in a webcam and retry.',
-        NotReadableError: 'Camera is unavailable or busy. Close other camera apps (including Python/OpenCV), then retry.',
-        OverconstrainedError: 'Selected camera is unavailable. Choose Default camera and retry.',
-        AbortError: 'Camera failed to start. Reconnect the camera and retry.'
-      };
-      showState('error', 'Camera error', hints[err.name] || ('Could not start camera: ' + err.message));
-    } finally {
-      if (gen === generation) { busy = false; syncControls(); }
-    }
-  }
-  start.addEventListener('click', startCamera);
-  stop.addEventListener('click', () => stopCamera());
-  window.addEventListener('pagehide', () => stopCamera());
-  if (media?.getUserMedia) {
-    listCameras();
-    media.addEventListener?.('devicechange', () => { if (!busy && !stream) listCameras(); });
-  } else {
-    showState('error', 'Unavailable', 'Open this dashboard in Chrome or Edge at http://127.0.0.1:8000 or on HTTPS to use the camera.');
-  }
-  syncControls();
+ const el=id=>document.getElementById(id), video=el('gaugeVideo'), select=el('cameraSelect'), start=el('cameraStart'), stop=el('cameraStop'), refresh=el('cameraRefresh'), media=navigator.mediaDevices;
+ let stream=null, pending=null, generation=0;
+ const external=d=>/web\s*cam|usb|external|4c4a:a55/i.test(d.label)&&!/virtual|integrated|hp hd|hp ir/i.test(d.label);
+ function status(kind,label,detail){el('cameraStatus').dataset.status=kind;el('cameraStatus').textContent=label;el('cameraMessage').textContent=detail;}
+ function controls(){start.disabled=!!stream||!!pending||!media?.getUserMedia;stop.disabled=!stream&&!pending;select.disabled=!!stream||!!pending;refresh.disabled=!!pending||!!stream;}
+ function release(){const old=stream;stream=null;old?.getTracks().forEach(t=>t.stop());video.pause();video.srcObject=null;video.hidden=true;el('cameraPlaceholder').hidden=false;}
+ function halt(detail='Camera stopped.'){generation++;pending=null;release();status('idle','Camera off',detail);controls();window.dispatchEvent(new Event('thermal-camera-stopped'));}
+ async function list(){if(!media?.enumerateDevices)return [];const devices=(await media.enumerateDevices()).filter(d=>d.kind==='videoinput');const prior=select.value;select.replaceChildren(new Option('Auto — external USB webcam',''),...devices.filter(d=>d.deviceId).map((d,i)=>new Option(d.label||`Camera ${i+1}`,d.deviceId)));if(prior&&devices.some(d=>d.deviceId===prior))select.value=prior;return devices;}
+ function fail(e){const hints={NotAllowedError:'Allow camera permission in browser settings.',NotReadableError:'Close OBS, Windows Camera and Python; reconnect the USB webcam.',NotFoundError:'External USB webcam not found by the browser. Reconnect it and press Refresh cameras, or explicitly select another camera.',OverconstrainedError:'Selected camera disappeared. Refresh cameras and select it again.',AbortError:'Camera start interrupted. Retry.'};status('error','Camera error',`${e.name||'Error'}: ${hints[e.name]||e.message||e}`);}
+ function launch(){if(stream)return Promise.resolve(true);if(pending)return pending;if(!media?.getUserMedia){fail(new Error('Camera requires HTTPS and browser support'));return Promise.resolve(false);}const g=++generation;status('loading','Starting…','Searching for the selected camera.');
+ const task=(async()=>{let acquired=null;try{let devices=await list();let id=select.value;if(!id&&!devices.some(d=>d.label)){const permission=await media.getUserMedia({video:true,audio:false});permission.getTracks().forEach(t=>t.stop());if(g!==generation)return false;devices=await list();id=select.value;}
+ if(!id){const found=devices.find(external);if(!found)throw new DOMException('External webcam not found','NotFoundError');id=found.deviceId;}
+ if(g!==generation)return false;
+ try{acquired=await media.getUserMedia({video:{deviceId:{exact:id},width:{ideal:1280},height:{ideal:720}},audio:false});}catch(e){if(e.name!=='OverconstrainedError')throw e;acquired=await media.getUserMedia({video:{deviceId:{exact:id}},audio:false});}
+ if(g!==generation){acquired.getTracks().forEach(t=>t.stop());return false;}stream=acquired;video.srcObject=stream;video.hidden=false;el('cameraPlaceholder').hidden=true;await video.play();if(g!==generation)return false;const track=stream.getVideoTracks()[0];const settings=track.getSettings();track.addEventListener('ended',()=>{if(g===generation)halt('Camera disconnected. Reconnect and press Start Camera.');});await list();if(g!==generation)return false;select.value=settings.deviceId||id;status('live','Live',`${track.label} · ${settings.width||'?'} × ${settings.height||'?'}`);window.dispatchEvent(new Event('thermal-camera-ready'));return true;
+ }catch(e){if(g===generation){release();fail(e);}else acquired?.getTracks().forEach(t=>t.stop());return false;}finally{if(g===generation){pending=null;controls();}}})();pending=task;controls();return task;}
+ start.onclick=launch;stop.onclick=()=>halt();refresh.onclick=async()=>{try{const ds=await list();status('idle','Camera off',ds.some(external)?'USB webcam detected. Press Start Camera or Start recording.':'USB webcam not listed. Reconnect it, or select a different camera explicitly.');}catch(e){fail(e);}};
+ media?.addEventListener?.('devicechange',()=>{if(!stream&&!pending)list().catch(fail);});window.addEventListener('pagehide',()=>halt());window.thermalCamera={start:launch,stop:halt};list().catch(fail);controls();
 })();

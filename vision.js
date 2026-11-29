@@ -8,7 +8,7 @@
  function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),3000); }
  async function tick(g){
   if(!running||gen!==g)return;
-  if(!token||video.hidden||!video.srcObject||video.readyState<2){halt();msg('Start the camera and sign in before enabling the model.');return;}
+  if(!token||!video.srcObject){halt();msg('Start the camera and sign in before enabling the model.');return;}if(video.readyState<2){schedule(g);return;}
   try{
    const ratio=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));canvas.width=Math.max(1,Math.round(video.videoWidth*ratio));canvas.height=Math.max(1,Math.round(video.videoHeight*ratio));
    canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
@@ -26,6 +26,6 @@
   }catch(e){if(gen===g&&running){clear();window.analytics?.visionError();msg('Vision: '+e.message);}}
   finally{schedule(g);}
  }
- start.onclick=()=>{if(running)return;if(!token||video.hidden||!video.srcObject){msg('Start Camera first.');return;}running=true;gen++;start.disabled=true;stop.disabled=false;msg('Starting model… first request may take longer.');tick(gen);};
+ function begin(){if(running)return true;if(!token||!video.srcObject){msg('Start Camera first.');return false;}running=true;gen++;start.disabled=true;stop.disabled=false;msg('Starting model… first request may take longer.');tick(gen);return true;} start.onclick=begin;window.thermalVision={start:begin,stop:halt};window.addEventListener('thermal-camera-stopped',halt);
  stop.onclick=halt;$v('cameraStop').addEventListener('click',halt);$v('logout').addEventListener('click',halt);window.addEventListener('pagehide',halt);
 })();
