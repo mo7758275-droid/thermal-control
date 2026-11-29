@@ -23,10 +23,11 @@
                 <p class="camera-message" id="cameraMessage" aria-live="polite">Camera permission is requested when you press Start Camera.</p>
                 <div class="camera-model">
                   <span class="card-label">Vision model</span>
-                  <dl class="kv"><div><dt>Gauge temperature</dt><dd>— °C</dd></div><div><dt>Model decision</dt><dd>Not connected</dd></div></dl>
-                  <p class="hint">Preview only. Model readings and decisions will appear here after integration. The temperature card below still shows the Pico sensor.</p>
+                  <dl class="kv"><div><dt>Gauge temperature</dt><dd id="visionTemp">— °C</dd></div><div><dt>Model decision</dt><dd id="visionDecision">Not connected</dd></div></dl>
+                  <p class="hint"><span id="visionMessage">Start the camera, then enable the model to send gauge snapshots to Railway. Recommendations only; no automatic relay commands.</span></p>
+                <div class="actions"><button type="button" class="btn btn-primary" id="visionStart">Enable model</button><button type="button" class="btn btn-ghost" id="visionStop" disabled>Stop model</button></div>
                 </div>
               </div>
             </div>
-            <p class="hint camera-privacy">Video stays in this browser; no audio, recording or upload. Stop the preview before opening the same camera in Python/OpenCV.</p>
-          </article></section></main><script src="camera.js"></script><script src="dashboard.js?v=2"></script></body></html>
+            <p class="hint camera-privacy">Camera preview is local until model inference is enabled. While enabled, JPEG snapshots are sent to your authenticated Railway server; this feature does not save frames or send audio.</p>
+          </article></section></main><script src="camera.js"></script><script src="dashboard.js?v=3"></script><script src="vision.js?v=1"></script></body></html>

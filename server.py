@@ -8,6 +8,7 @@ DASHBOARD_TOKEN = os.getenv('DASHBOARD_TOKEN', '')
 lock = threading.Lock()
 latest = None
 pending = None
+vision_lock = threading.Lock() 
 
 def authorized(header, token):
     return bool(len(token)>=24 and hmac.compare_digest(header.encode(), ('Bearer '+token).encode()))
@@ -25,7 +26,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':2})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':3})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -33,13 +34,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{'connected':False,'temperature':None,'fan':None,'heater':None,'hardware_enabled':False,'heater_test':False})
             sample['connected']=True
             return self.reply(200,sample)
-        assets={'/':('index.html','text/html; charset=utf-8'),'/styles.css':('styles.css','text/css; charset=utf-8'),'/camera.js':('camera.js','text/javascript; charset=utf-8'),'/dashboard.js':('dashboard.js','text/javascript; charset=utf-8')}
+        assets={'/':('index.html','text/html; charset=utf-8'),'/styles.css':('styles.css','text/css; charset=utf-8'),'/camera.js':('camera.js','text/javascript; charset=utf-8'),'/dashboard.js':('dashboard.js','text/javascript; charset=utf-8'),'/vision.js':('vision.js','text/javascript; charset=utf-8')}
         if path in assets:
             name,mime=assets[path]; return self.reply(200,(PUBLIC/name).read_bytes(),mime)
         return self.reply(404,{'error':'Not found'})
+    def vision(self):
+        if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN):
+            return self.reply(401, {'error':'Unauthorized'})
+        try:
+            n=int(self.headers.get('Content-Length','0'))
+            if not 0<n<=524288 or self.headers.get('Content-Type','').split(';')[0] != 'image/jpeg': raise ValueError()
+            self.connection.settimeout(5)
+            frame=self.rfile.read(n)
+            if len(frame)!=n: raise ValueError()
+        except (ValueError, OSError): return self.reply(400,{'error':'Invalid JPEG request'})
+        if not vision_lock.acquire(blocking=False): return self.reply(429,{'error':'Model busy; retry'})
+        try:
+            from gauge_model import predict_jpeg
+            result=predict_jpeg(frame)
+            return self.reply(200,result)
+        except ValueError: return self.reply(400,{'error':'Invalid JPEG frame'})
+        except Exception as e:
+            print('Vision error:',type(e).__name__,str(e),flush=True)
+            return self.reply(503,{'error':'Model unavailable; check Railway logs'})
+        finally: vision_lock.release()
     def do_POST(self):
         global latest,pending
         path=urlsplit(self.path).path
+        if path == '/api/vision': return self.vision()
         if path not in ('/api/telemetry','/api/command'): return self.reply(404,{'error':'Not found'})
         if not authorized(self.headers.get('Authorization',''),DEVICE_TOKEN if path=='/api/telemetry' else DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
         try:
