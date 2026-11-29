@@ -1,0 +1,6 @@
+'use strict';
+const $=id=>document.getElementById(id);
+let token='',timer=null,generation=0;
+function logout(){generation++;token='';clearInterval(timer);$('panel').hidden=true;$('logout').hidden=true;$('login').hidden=false;$('token').value='';$('message').textContent='Signed out.';$('cameraStop').click();}
+async function poll(){const gen=generation;try{const r=await fetch('/api/status',{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(8000)});if(gen!==generation)return;if(r.status===401){logout();$('message').textContent='Invalid access token.';return;}if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json();if(gen!==generation)return;$('panel').hidden=false;$('login').hidden=true;$('logout').hidden=false;$('temperature').textContent=s.connected&&typeof s.temperature==='number'?s.temperature.toFixed(2):'--.-';$('message').textContent=s.connected?'Pico online · live telemetry':'Waiting for recent Pico telemetry';}catch(e){if(gen===generation){$('temperature').textContent='--.-';$('message').textContent='Server unavailable: '+e.message;}}}
+$('login').onsubmit=e=>{e.preventDefault();token=$('token').value;$('token').value='';generation++;clearInterval(timer);poll();timer=setInterval(poll,3000);};$('logout').onclick=logout;
