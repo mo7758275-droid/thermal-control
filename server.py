@@ -14,9 +14,15 @@ HEATER_ON_BELOW = 40.0
 FAN_ON = 40.0
 FAN_OFF = 38.0
 FAULT = 48.0
-MAX_DIFFERENCE = 15.0  # provisional independent veto
+MAX_DIFFERENCE = 5.0  # provisional independent veto
+SENSOR_CALIBRATION_OFFSET = 7.0  # user-reported offset; analysis/display only
 RESPONSE_STEP = 0.5
 UNIT = '°C'
+
+def calibrated_reference(raw):
+    if type(raw) not in (int, float) or not math.isfinite(raw) or not -55 <= raw <= 125:
+        return None
+    return round(raw + SENSOR_CALIBRATION_OFFSET, 4)
 
 def thermal_decision(t, previous='idle'):
     if t is None or not 0 <= t <= 100:
@@ -74,13 +80,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':20})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':21,'sensor_calibration_offset':SENSOR_CALIBRATION_OFFSET})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
             if sample is None or time.time()-sample['timestamp']>20:
                 return self.reply(200,{'connected':False,'temperature':None,'fan':None,'heater':None,'hardware_enabled':False,'heater_test':False})
             sample['connected']=True
+            sample['temperature_raw']=sample['temperature']
+            sample['temperature_calibrated']=calibrated_reference(sample['temperature'])
+            sample['calibration_offset']=SENSOR_CALIBRATION_OFFSET
             return self.reply(200,sample)
         assets={'/':('index.html','text/html; charset=utf-8'),'/styles.css':('styles.css','text/css; charset=utf-8'),'/camera.js':('camera.js','text/javascript; charset=utf-8'),'/dashboard.js':('dashboard.js','text/javascript; charset=utf-8'),'/vision.js':('vision.js','text/javascript; charset=utf-8'),'/analytics.js':('analytics.js','text/javascript; charset=utf-8'),'/analytics.css':('analytics.css','text/css; charset=utf-8')}
         if path in assets:
@@ -118,6 +127,10 @@ class Handler(BaseHTTPRequestHandler):
                     result['decision']={'heater':'Heating requested (hardware interlocks apply)','fan':'Cooling requested','idle':'Hold / idle','fault':'FAULT - stop test'}[vision_previous]
                     if s and s['temperature'] is not None:
                         result['difference']=round(abs(gauge-s['temperature']),2)
+                        result['reference_raw']=s['temperature']
+                        result['reference_calibrated']=calibrated_reference(s['temperature'])
+                        result['calibrated_difference']=round(abs(gauge-result['reference_calibrated']),2) if result['reference_calibrated'] is not None else None
+                        result['calibration_offset']=SENSOR_CALIBRATION_OFFSET
                         demand,_,reason=demand_details(s['temperature'],s.get('fault_latched',False))
                         result['control_reason']=reason
                         if demand=='fault': result['decision']='Outputs OFF: '+reason.replace('_',' ')
