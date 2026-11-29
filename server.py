@@ -10,8 +10,8 @@ latest = None
 pending = None
 vision_lock = threading.Lock()
 TARGET = 40.0
-HEATER_ON_BELOW = 38.0
-FAN_ON = 41.0
+HEATER_ON_BELOW = 40.0
+FAN_ON = 40.0
 FAN_OFF = 38.0
 FAULT = 48.0
 MAX_DIFFERENCE = 5.0  # provisional independent veto
@@ -65,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':10})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':15})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -140,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,OSError): return self.reply(400,{'error':'Invalid JSON'})
         if path=='/api/command':
             mode=p.get('mode')
-            if mode not in ('off','auto'): return self.reply(400,{'error':'Use Resume automatic control or OFF; no manual heating override'})
+            if mode not in ('off','auto'): return self.reply(400,{'error':'Use ON (automatic control) or OFF; no manual heating override'})
             with lock:
                 if mode=='auto':
                     if latest is None or time.time()-latest['timestamp']>10 or latest['hardware_enabled'] is not True:
@@ -161,12 +161,20 @@ class Handler(BaseHTTPRequestHandler):
             requested=p.get('requested','unknown')
             if requested not in ('heater','fan','idle','fault','unknown'): raise ValueError()
             fault=p.get('fault_latched') is True
+            boot_id=p.get('boot_id')
+            if not isinstance(boot_id,str) or not 1<=len(boot_id)<=32 or not all(c in '0123456789abcdef' for c in boot_id): boot_id=None
+            uptime=p.get('uptime_ms')
+            if type(uptime) is not int or not 0<=uptime<=536870911: uptime=None
+            boot_timing={}
+            for k in ('heater_first_on_ms','heater_first_off_ms','fan_first_on_ms','fan_first_off_ms'):
+                v=p.get(k)
+                boot_timing[k]=v if boot_id and uptime is not None and type(v) is int and 0<=v<=uptime else None
             response=p.get('response_seconds')
             if response is not None and (type(response) not in (int,float) or not math.isfinite(response) or response<0): raise ValueError()
             if enabled and (type(fan) is not bool or type(heater) is not bool or (fan and heater) or (heater and not heater_enabled)): raise ValueError()
         except (ValueError,TypeError,KeyError): return self.reply(400,{'error':'Invalid telemetry'})
         with lock:
-            latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'heater_enabled':heater_enabled,'paused':paused,'requested':requested,'fault_latched':fault,'response_seconds':response,'timestamp':time.time()}
+            latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'heater_enabled':heater_enabled,'paused':paused,'requested':requested,'fault_latched':fault,'response_seconds':response,'boot_id':boot_id,'uptime_ms':uptime,**boot_timing,'timestamp':time.time()}
             demand,lease_ms=camera_demand(t,fault)
             mode='none'
             if pending:
