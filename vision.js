@@ -4,7 +4,7 @@
  const canvas=document.createElement('canvas'); let running=false,gen=0,timer=null,active=null;
  const msg=s=>$v('visionMessage').textContent=s;
  function clear(){ $v('visionTemp').textContent='— °C'; $v('visionDecision').textContent='Not connected'; }
- function halt(){ running=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;stop.disabled=true;clear();msg('Model stopped. No snapshots are being sent.'); }
+ function halt(){ if(running)window.analytics?.cameraStopped();running=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;stop.disabled=true;clear();msg('Model stopped. No snapshots are being sent.'); }
  function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),3000); }
  async function tick(g){
   if(!running||gen!==g)return;
@@ -16,13 +16,14 @@
    if(gen!==g||!running)return;if(!blob||blob.size>524288)throw Error('Frame too large');
    const controller=new AbortController();active=controller;const timeout=setTimeout(()=>controller.abort(),30000);
    try{
-    const r=await fetch('/api/vision',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'image/jpeg'},body:blob,signal:controller.signal,cache:'no-store'});
+    const sent=Date.now();const perfSent=performance.now();const r=await fetch('/api/vision',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'image/jpeg'},body:blob,signal:controller.signal,cache:'no-store'});
     const j=await r.json();if(gen!==g||!running)return;if(!r.ok)throw Error(j.error||'HTTP '+r.status);
     $v('visionTemp').textContent=typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':'— °C';
     $v('visionDecision').textContent=j.decision||'No reading';
+    window.analytics?.vision(j,sent,perfSent);
     msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Advisory only.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (limit '+j.max_difference+' °C)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
    }finally{clearTimeout(timeout);if(active===controller)active=null;}
-  }catch(e){if(gen===g&&running){clear();msg('Vision: '+e.message);}}
+  }catch(e){if(gen===g&&running){clear();window.analytics?.visionError();msg('Vision: '+e.message);}}
   finally{schedule(g);}
  }
  start.onclick=()=>{if(running)return;if(!token||video.hidden||!video.srcObject){msg('Start Camera first.');return;}running=true;gen++;start.disabled=true;stop.disabled=false;msg('Starting model… first request may take longer.');tick(gen);};
