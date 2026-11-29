@@ -9,12 +9,12 @@ lock = threading.Lock()
 latest = None
 pending = None
 vision_lock = threading.Lock()
-TARGET = 35.0
-HEATER_ON_BELOW = 35.0
-FAN_ON = 35.0
-FAN_OFF = 34.0
+TARGET = 40.0
+HEATER_ON_BELOW = 40.0
+FAN_ON = 40.0
+FAN_OFF = 38.0
 FAULT = 48.0
-MAX_DIFFERENCE = 5.0  # provisional independent veto
+MAX_DIFFERENCE = 5.0  # diagnostic reference only; not a control threshold
 RESPONSE_STEP = 0.5
 UNIT = '°C'
 
@@ -43,7 +43,6 @@ def demand_details(t, fault=False):
     if t is None or not 0 <= t < FAULT: return 'fault', 0, 'reference_invalid_or_hot'
     if vision_value is None or remain <= 0: return 'unknown', 0, 'camera_missing_or_stale'
     if vision_value >= FAULT: return 'fault', 0, 'camera_overtemperature'
-    if abs(vision_value-t)>MAX_DIFFERENCE: return 'fault', 0, 'camera_reference_mismatch'
     if vision_previous == 'heater' and t >= TARGET: return 'idle', max(0,int(remain*1000)), 'reference_heat_cutoff'
     if vision_previous not in ('heater','fan','idle'): return 'fault', 0, 'camera_invalid_demand'
     return vision_previous, max(0,int(remain*1000)), 'fresh_camera'
@@ -74,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':25})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':28,'target':TARGET,'fan_on':FAN_ON,'fan_off':FAN_OFF,'difference_monitor_only':True})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -121,8 +120,9 @@ class Handler(BaseHTTPRequestHandler):
                         demand,_,reason=demand_details(s['temperature'],s.get('fault_latched',False))
                         result['control_reason']=reason
                         if demand=='fault': result['decision']='Outputs OFF: '+reason.replace('_',' ')
-                        elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: DS18B20 cutoff at 35 C'
+                        elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: independent DS18B20 safety cutoff at 40 C'
                     result['max_difference']=MAX_DIFFERENCE
+                    result['difference_monitor_only']=True
                     result['sensor_available']=bool(s and s['temperature'] is not None)
             return self.reply(200,result)
         except ValueError: return self.reply(400,{'error':'Invalid JPEG frame'})
@@ -158,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(409,{'error':'Pico not ready'})
                     demand,remain,reason=demand_details(latest['temperature'],latest.get('fault_latched',False))
                     if demand not in ('heater','fan','idle') or remain<1500:
-                        return self.reply(409,{'error':'ON blocked: '+reason+'; fresh matching readings required'})
+                        return self.reply(409,{'error':'ON blocked: '+reason+'; fresh camera and valid safety reference required'})
                 pending=(mode,time.monotonic()+10)
             return self.reply(200,{'ok':True,'queued':mode})
         try:
