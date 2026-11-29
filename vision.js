@@ -6,7 +6,7 @@
  function clear(){ $v('visionTemp').textContent='— °C'; $v('visionDecision').textContent='Not connected'; }
  function halt(){ if(running){window.analytics?.cameraStopped();if(token)fetch("/api/vision/stop",{method:"POST",headers:{Authorization:"Bearer "+token},keepalive:true}).catch(()=>{});}running=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;stop.disabled=true;clear();msg('Model stopped. No snapshots are being sent.'); }
  // Sequential inference, with a shorter wait between completed requests.
- function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),900); }
+ function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),1500); }
  async function tick(g){
   if(!running||gen!==g)return;
   if(!token||!video.srcObject){halt();msg('Start the camera and sign in before enabling the model.');return;}if(video.readyState<2){schedule(g);return;}
@@ -22,7 +22,6 @@
     $v('visionTemp').textContent=typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':'— °C';
     $v('visionDecision').textContent=j.decision||'No reading';
     window.analytics?.vision(j,sent,perfSent);
-    window.modelOnlyDemo?.sample(j);
     msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Fast sequential refresh; hardware interlocks apply.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (limit '+j.max_difference+' °C)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
    }finally{clearTimeout(timeout);if(active===controller)active=null;}
   }catch(e){if(gen===g&&running){clear();window.analytics?.visionError();msg('Vision: '+e.message);}}

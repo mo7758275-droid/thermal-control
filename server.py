@@ -35,22 +35,30 @@ vision_value = None
 vision_epoch = 0
 VISION_TTL = 7.0
 
-def camera_demand(t, fault=False):
-    # Called with lock held. Sensor is an independent veto, never the demand source.
+def demand_details(t, fault=False):
+    # Same independent safety checks as V17. Network/camera interruptions
+    # are reported separately from local hardware/sensor faults.
     remain = VISION_TTL - (time.monotonic()-vision_stamp)
-    if fault or t is None or not 0 <= t < FAULT: return 'fault', 0
-    if vision_value is None or remain <= 0: return 'unknown', 0
-    if vision_value >= FAULT or abs(vision_value-t)>MAX_DIFFERENCE: return 'fault', 0
-    if vision_previous == 'heater' and t >= TARGET: return 'idle', max(0,int(remain*1000))
-    return vision_previous, max(0, int(remain*1000))
+    if fault: return 'fault', 0, 'local_fault_latched'
+    if t is None or not 0 <= t < FAULT: return 'fault', 0, 'reference_invalid_or_hot'
+    if vision_value is None or remain <= 0: return 'unknown', 0, 'camera_missing_or_stale'
+    if vision_value >= FAULT: return 'fault', 0, 'camera_overtemperature'
+    if abs(vision_value-t)>MAX_DIFFERENCE: return 'fault', 0, 'camera_reference_mismatch'
+    if vision_previous == 'heater' and t >= TARGET: return 'idle', max(0,int(remain*1000)), 'reference_heat_cutoff'
+    if vision_previous not in ('heater','fan','idle'): return 'fault', 0, 'camera_invalid_demand'
+    return vision_previous, max(0,int(remain*1000)), 'fresh_camera'
 
- 
+
+def camera_demand(t, fault=False):
+    demand, remain, _ = demand_details(t, fault)
+    return demand, remain
+
 
 def authorized(header, token):
     return bool(len(token)>=24 and hmac.compare_digest(header.encode(), ('Bearer '+token).encode()))
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, code, body, mime='application/json', mode=None, demand=None, lease_ms=0, indicator_sample=None):
+    def reply(self, code, body, mime='application/json', mode=None, demand=None, lease_ms=0, reason=None):
         if mime == 'application/json': body = json.dumps(body, allow_nan=False).encode()
         self.send_response(code)
         self.send_header('Content-Type', mime)
@@ -62,11 +70,11 @@ class Handler(BaseHTTPRequestHandler):
         if demand is not None:
             self.send_header('X-Thermal-Demand',demand)
             self.send_header('X-Thermal-Lease-Ms',str(lease_ms))
-        if indicator_sample is not None: self.send_header('X-Indicator-Temperature', indicator_sample)
+            if reason: self.send_header('X-Thermal-Reason',reason)
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':18,'indicator_test':True})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':20})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -110,8 +118,9 @@ class Handler(BaseHTTPRequestHandler):
                     result['decision']={'heater':'Heating requested (hardware interlocks apply)','fan':'Cooling requested','idle':'Hold / idle','fault':'FAULT - stop test'}[vision_previous]
                     if s and s['temperature'] is not None:
                         result['difference']=round(abs(gauge-s['temperature']),2)
-                        demand,_=camera_demand(s['temperature'],s.get('fault_latched',False))
-                        if demand=='fault': result['decision']='FAULT / sensor mismatch - outputs off'
+                        demand,_,reason=demand_details(s['temperature'],s.get('fault_latched',False))
+                        result['control_reason']=reason
+                        if demand=='fault': result['decision']='Outputs OFF: '+reason.replace('_',' ')
                         elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: DS18B20 cutoff at 40 C'
                     result['max_difference']=MAX_DIFFERENCE
                     result['sensor_available']=bool(s and s['temperature'] is not None)
@@ -129,6 +138,7 @@ class Handler(BaseHTTPRequestHandler):
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock:
                 vision_epoch+=1; vision_value=None; vision_stamp=0; vision_previous='idle'
+                pending=('off',time.monotonic()+10)
             return self.reply(200,{'ok':True})
         if path not in ('/api/telemetry','/api/command'): return self.reply(404,{'error':'Not found'})
         if not authorized(self.headers.get('Authorization',''),DEVICE_TOKEN if path=='/api/telemetry' else DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
@@ -146,9 +156,9 @@ class Handler(BaseHTTPRequestHandler):
                 if mode=='auto':
                     if latest is None or time.time()-latest['timestamp']>10 or latest['hardware_enabled'] is not True:
                         return self.reply(409,{'error':'Pico not ready'})
-                    demand,remain=camera_demand(latest['temperature'],latest.get('fault_latched',False))
+                    demand,remain,reason=demand_details(latest['temperature'],latest.get('fault_latched',False))
                     if demand not in ('heater','fan','idle') or remain<1500:
-                        return self.reply(409,{'error':'Wait for fresh matching camera and sensor readings; clear any fault first'})
+                        return self.reply(409,{'error':'ON blocked: '+reason+'; fresh matching readings required'})
                 pending=(mode,time.monotonic()+10)
             return self.reply(200,{'ok':True,'queued':mode})
         try:
@@ -176,18 +186,13 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,KeyError): return self.reply(400,{'error':'Invalid telemetry'})
         with lock:
             latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'heater_enabled':heater_enabled,'paused':paused,'requested':requested,'fault_latched':fault,'response_seconds':response,'boot_id':boot_id,'uptime_ms':uptime,**boot_timing,'timestamp':time.time()}
-            # Indicator-only device: never grant a physical actuator command.
-            if p.get('indicator_test') is True and not enabled:
-                fresh = vision_value is not None and time.monotonic()-vision_stamp < VISION_TTL
-                sample = str(vision_value) if fresh else 'none'
-                return self.reply(200, {'ok':True,'indicator_only':True}, mode='off', demand='unknown', lease_ms=0, indicator_sample=sample)
-            demand,lease_ms=camera_demand(t,fault)
+            demand,lease_ms,reason=demand_details(t,fault)
             mode='none'
             if pending:
                 wanted,expiry=pending; pending=None
                 if time.monotonic()<=expiry and (wanted=='off' or (wanted=='auto' and enabled and not fault and demand in ('heater','fan','idle') and lease_ms>=1500)):
                     mode=wanted
-        return self.reply(200,{'ok':True},mode=mode,demand=demand,lease_ms=lease_ms)
+        return self.reply(200,{'ok':True},mode=mode,demand=demand,lease_ms=lease_ms,reason=reason)
 
 if __name__=='__main__':
     if len(DEVICE_TOKEN)<24 or len(DASHBOARD_TOKEN)<24 or DEVICE_TOKEN==DASHBOARD_TOKEN: raise SystemExit('Configure distinct tokens (24+ characters)')
