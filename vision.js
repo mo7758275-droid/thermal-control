@@ -22,7 +22,7 @@
     $v('visionTemp').textContent=typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':'— °C';
     $v('visionDecision').textContent=j.decision||'No reading';
     window.analytics?.vision(j,sent,perfSent);
-    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Fast sequential refresh; hardware interlocks apply.'+(typeof j.difference==='number'?' · Raw Δ '+j.difference.toFixed(2)+' °C (control limit '+j.max_difference+' °C)'+(typeof j.calibrated_difference==='number'?' · Calibrated Δ '+j.calibrated_difference.toFixed(2)+' °C (analysis only)':''):j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
+    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Fast sequential refresh; hardware interlocks apply.'+(typeof j.difference==='number'?' · Raw camera/sensor Δ '+j.difference.toFixed(2)+' °C (control uses existing calibrated check)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
    }finally{clearTimeout(timeout);if(active===controller)active=null;}
   }catch(e){if(gen===g&&running){clear();window.analytics?.visionError();msg('Vision: '+e.message);}}
   finally{schedule(g);}
