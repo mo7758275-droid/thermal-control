@@ -9,10 +9,10 @@ lock = threading.Lock()
 latest = None
 pending = None
 vision_lock = threading.Lock()
-TARGET = 34.0
-HEATER_ON_BELOW = 34.0
-FAN_ON = 34.0
-FAN_OFF = 32.0
+TARGET = 35.0
+HEATER_ON_BELOW = 35.0
+FAN_ON = 35.0
+FAN_OFF = 34.0
 FAULT = 48.0
 MAX_DIFFERENCE = 5.0  # provisional independent veto
 RESPONSE_STEP = 0.5
@@ -74,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':26})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':25})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                         demand,_,reason=demand_details(s['temperature'],s.get('fault_latched',False))
                         result['control_reason']=reason
                         if demand=='fault': result['decision']='Outputs OFF: '+reason.replace('_',' ')
-                        elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: DS18B20 cutoff at 34 C'
+                        elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: DS18B20 cutoff at 35 C'
                     result['max_difference']=MAX_DIFFERENCE
                     result['sensor_available']=bool(s and s['temperature'] is not None)
             return self.reply(200,result)
