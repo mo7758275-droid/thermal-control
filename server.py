@@ -50,7 +50,7 @@ def authorized(header, token):
     return bool(len(token)>=24 and hmac.compare_digest(header.encode(), ('Bearer '+token).encode()))
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, code, body, mime='application/json', mode=None, demand=None, lease_ms=0):
+    def reply(self, code, body, mime='application/json', mode=None, demand=None, lease_ms=0, indicator_sample=None):
         if mime == 'application/json': body = json.dumps(body, allow_nan=False).encode()
         self.send_response(code)
         self.send_header('Content-Type', mime)
@@ -62,10 +62,11 @@ class Handler(BaseHTTPRequestHandler):
         if demand is not None:
             self.send_header('X-Thermal-Demand',demand)
             self.send_header('X-Thermal-Lease-Ms',str(lease_ms))
+        if indicator_sample is not None: self.send_header('X-Indicator-Temperature', indicator_sample)
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':15})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':18,'indicator_test':True})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -175,6 +176,11 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,KeyError): return self.reply(400,{'error':'Invalid telemetry'})
         with lock:
             latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'heater_enabled':heater_enabled,'paused':paused,'requested':requested,'fault_latched':fault,'response_seconds':response,'boot_id':boot_id,'uptime_ms':uptime,**boot_timing,'timestamp':time.time()}
+            # Indicator-only device: never grant a physical actuator command.
+            if p.get('indicator_test') is True and not enabled:
+                fresh = vision_value is not None and time.monotonic()-vision_stamp < VISION_TTL
+                sample = str(vision_value) if fresh else 'none'
+                return self.reply(200, {'ok':True,'indicator_only':True}, mode='off', demand='unknown', lease_ms=0, indicator_sample=sample)
             demand,lease_ms=camera_demand(t,fault)
             mode='none'
             if pending:
