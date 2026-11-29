@@ -14,7 +14,7 @@ HEATER_ON_BELOW = 38.0
 FAN_ON = 41.0
 FAN_OFF = 38.0
 FAULT = 48.0
-MAX_DIFFERENCE = 5.0  # provisional, advisory only
+MAX_DIFFERENCE = 5.0  # provisional independent veto
 RESPONSE_STEP = 0.5
 UNIT = '°C'
 
@@ -41,6 +41,7 @@ def camera_demand(t, fault=False):
     if fault or t is None or not 0 <= t < FAULT: return 'fault', 0
     if vision_value is None or remain <= 0: return 'unknown', 0
     if vision_value >= FAULT or abs(vision_value-t)>MAX_DIFFERENCE: return 'fault', 0
+    if vision_previous == 'heater' and t >= TARGET: return 'idle', max(0,int(remain*1000))
     return vision_previous, max(0, int(remain*1000))
 
  
@@ -64,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':9})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':10})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -99,17 +100,18 @@ class Handler(BaseHTTPRequestHandler):
                 now=time.monotonic()
                 if epoch != vision_epoch:
                     return self.reply(409, {'error':'Vision session stopped'})
-                if gauge is None or now-received>=VISION_TTL:
+                if type(gauge) not in (int,float) or not math.isfinite(gauge) or not 0<=gauge<=100 or now-received>=VISION_TTL:
                     vision_value=None; vision_stamp=0; vision_previous='idle'
                 else:
                     if now-vision_stamp>VISION_TTL or vision_previous=='fault': vision_previous='idle'
                     vision_previous=thermal_decision(gauge,vision_previous)
                     vision_value=gauge; vision_stamp=received
-                    result['decision']={'heater':'Heating requested (output disabled)','fan':'Cooling requested','idle':'Hold / idle','fault':'FAULT - stop test'}[vision_previous]
+                    result['decision']={'heater':'Heating requested (hardware interlocks apply)','fan':'Cooling requested','idle':'Hold / idle','fault':'FAULT - stop test'}[vision_previous]
                     if s and s['temperature'] is not None:
                         result['difference']=round(abs(gauge-s['temperature']),2)
                         demand,_=camera_demand(s['temperature'],s.get('fault_latched',False))
                         if demand=='fault': result['decision']='FAULT / sensor mismatch - outputs off'
+                        elif vision_previous=='heater' and demand=='idle': result['decision']='Heating inhibited: DS18B20 cutoff at 40 C'
                     result['max_difference']=MAX_DIFFERENCE
                     result['sensor_available']=bool(s and s['temperature'] is not None)
             return self.reply(200,result)
@@ -138,14 +140,14 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,OSError): return self.reply(400,{'error':'Invalid JSON'})
         if path=='/api/command':
             mode=p.get('mode')
-            if mode=='heater': return self.reply(409,{'error':'Heater output disabled; heating demand is displayed only'})
-            if mode not in ('off','fan','heater'): return self.reply(400,{'error':'Invalid mode'})
+            if mode not in ('off','auto'): return self.reply(400,{'error':'Use Resume automatic control or OFF; no manual heating override'})
             with lock:
-                if mode!='off' and (latest is None or time.time()-latest['timestamp']>20 or latest['hardware_enabled'] is not True or latest['temperature'] is None): return self.reply(409,{'error':'Pico not ready'})
-                if mode=='heater' and (not latest['heater_test'] or not 0<=latest['temperature']<HEATER_ON_BELOW): return self.reply(409,{'error':'Heater relay test unavailable or temperature cutoff'})
-                if mode!='off' and (latest.get('fault_latched') or latest['temperature']>=FAULT): return self.reply(409,{'error':'Temperature fault'})
-                if mode=='fan' and latest.get('requested')!='fan': return self.reply(409,{'error':'Fan test requires cooling demand'})
-                if mode=='heater' and latest.get('requested')!='heater': return self.reply(409,{'error':'Heater test requires heating demand'})
+                if mode=='auto':
+                    if latest is None or time.time()-latest['timestamp']>10 or latest['hardware_enabled'] is not True:
+                        return self.reply(409,{'error':'Pico not ready'})
+                    demand,remain=camera_demand(latest['temperature'],latest.get('fault_latched',False))
+                    if demand not in ('heater','fan','idle') or remain<1500:
+                        return self.reply(409,{'error':'Wait for fresh matching camera and sensor readings; clear any fault first'})
                 pending=(mode,time.monotonic()+10)
             return self.reply(200,{'ok':True,'queued':mode})
         try:
@@ -154,20 +156,23 @@ class Handler(BaseHTTPRequestHandler):
             if type(enabled) is not bool: raise ValueError()
             fan=p.get('fan') if enabled else None; heater=p.get('heater') if enabled else None
             test=p.get('heater_test') is True and enabled
+            heater_enabled=p.get('heater_enabled') is True and enabled
+            paused=p.get('paused') is not False
             requested=p.get('requested','unknown')
             if requested not in ('heater','fan','idle','fault','unknown'): raise ValueError()
             fault=p.get('fault_latched') is True
             response=p.get('response_seconds')
             if response is not None and (type(response) not in (int,float) or not math.isfinite(response) or response<0): raise ValueError()
-            if enabled and (type(fan) is not bool or type(heater) is not bool or (fan and heater) or (heater and not test)): raise ValueError()
+            if enabled and (type(fan) is not bool or type(heater) is not bool or (fan and heater) or (heater and not heater_enabled)): raise ValueError()
         except (ValueError,TypeError,KeyError): return self.reply(400,{'error':'Invalid telemetry'})
         with lock:
-            latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'requested':requested,'fault_latched':fault,'response_seconds':response,'timestamp':time.time()}
+            latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'heater_enabled':heater_enabled,'paused':paused,'requested':requested,'fault_latched':fault,'response_seconds':response,'timestamp':time.time()}
             demand,lease_ms=camera_demand(t,fault)
             mode='none'
             if pending:
                 wanted,expiry=pending; pending=None
-                if time.monotonic()<=expiry and (wanted=='off' or (enabled and t is not None and not fault and 0<=t<FAULT and ((wanted=='fan' and requested=='fan') or (wanted=='heater' and test and requested=='heater' and t<HEATER_ON_BELOW)))): mode=wanted
+                if time.monotonic()<=expiry and (wanted=='off' or (wanted=='auto' and enabled and not fault and demand in ('heater','fan','idle') and lease_ms>=1500)):
+                    mode=wanted
         return self.reply(200,{'ok':True},mode=mode,demand=demand,lease_ms=lease_ms)
 
 if __name__=='__main__':

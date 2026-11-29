@@ -21,7 +21,7 @@
     $v('visionTemp').textContent=typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':'— °C';
     $v('visionDecision').textContent=j.decision||'No reading';
     window.analytics?.vision(j,sent,perfSent);
-    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Fan demand only; heater disabled.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (limit '+j.max_difference+' °C)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
+    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Camera-based demand; hardware interlocks apply.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (limit '+j.max_difference+' °C)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
    }finally{clearTimeout(timeout);if(active===controller)active=null;}
   }catch(e){if(gen===g&&running){clear();window.analytics?.visionError();msg('Vision: '+e.message);}}
   finally{schedule(g);}
