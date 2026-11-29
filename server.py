@@ -31,13 +31,25 @@ def thermal_decision(t, previous='idle'):
 
 vision_previous = 'idle'
 vision_stamp = 0.0
+vision_value = None
+vision_epoch = 0
+VISION_TTL = 7.0
+
+def camera_demand(t, fault=False):
+    # Called with lock held. Sensor is an independent veto, never the demand source.
+    remain = VISION_TTL - (time.monotonic()-vision_stamp)
+    if fault or t is None or not 0 <= t < FAULT: return 'fault', 0
+    if vision_value is None or remain <= 0: return 'unknown', 0
+    if vision_value >= FAULT or abs(vision_value-t)>MAX_DIFFERENCE: return 'fault', 0
+    return vision_previous, max(0, int(remain*1000))
+
  
 
 def authorized(header, token):
     return bool(len(token)>=24 and hmac.compare_digest(header.encode(), ('Bearer '+token).encode()))
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, code, body, mime='application/json', mode=None):
+    def reply(self, code, body, mime='application/json', mode=None, demand=None, lease_ms=0):
         if mime == 'application/json': body = json.dumps(body, allow_nan=False).encode()
         self.send_response(code)
         self.send_header('Content-Type', mime)
@@ -46,10 +58,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         if mode: self.send_header('X-Thermal-Mode',mode)
+        if demand is not None:
+            self.send_header('X-Thermal-Demand',demand)
+            self.send_header('X-Thermal-Lease-Ms',str(lease_ms))
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':7})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':9})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -62,9 +77,11 @@ class Handler(BaseHTTPRequestHandler):
             name,mime=assets[path]; return self.reply(200,(PUBLIC/name).read_bytes(),mime)
         return self.reply(404,{'error':'Not found'})
     def vision(self):
-        global vision_previous, vision_stamp
+        global vision_previous, vision_stamp, vision_value
         if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN):
             return self.reply(401, {'error':'Unauthorized'})
+        received=time.monotonic()
+        with lock: epoch=vision_epoch
         try:
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=524288 or self.headers.get('Content-Type','').split(';')[0] != 'image/jpeg': raise ValueError()
@@ -80,17 +97,19 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 s=None if latest is None or time.time()-latest['timestamp']>20 else dict(latest)
                 now=time.monotonic()
-                if gauge is None or now-vision_stamp>15: vision_previous='idle'
-                if gauge is not None:
-                    vision_previous=thermal_decision(gauge, vision_previous if vision_previous!='fault' else 'idle')
-                    vision_stamp=now
-                    result['decision']={'heater':'Heating suggested','fan':'Cooling suggested','idle':'Hold / idle suggested','fault':'FAULT - stop test'}[vision_previous]
+                if epoch != vision_epoch:
+                    return self.reply(409, {'error':'Vision session stopped'})
+                if gauge is None or now-received>=VISION_TTL:
+                    vision_value=None; vision_stamp=0; vision_previous='idle'
+                else:
+                    if now-vision_stamp>VISION_TTL or vision_previous=='fault': vision_previous='idle'
+                    vision_previous=thermal_decision(gauge,vision_previous)
+                    vision_value=gauge; vision_stamp=received
+                    result['decision']={'heater':'Heating requested (output disabled)','fan':'Cooling requested','idle':'Hold / idle','fault':'FAULT - stop test'}[vision_previous]
                     if s and s['temperature'] is not None:
                         result['difference']=round(abs(gauge-s['temperature']),2)
-                        if s.get('fault_latched') or s['temperature']>=FAULT or gauge>=FAULT:
-                            result['decision']='FAULT - stop test'
-                        elif result['difference']>MAX_DIFFERENCE:
-                            result['decision']='Sensor / camera mismatch - check gauge'
+                        demand,_=camera_demand(s['temperature'],s.get('fault_latched',False))
+                        if demand=='fault': result['decision']='FAULT / sensor mismatch - outputs off'
                     result['max_difference']=MAX_DIFFERENCE
                     result['sensor_available']=bool(s and s['temperature'] is not None)
             return self.reply(200,result)
@@ -100,9 +119,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503,{'error':'Model unavailable; check Railway logs'})
         finally: vision_lock.release()
     def do_POST(self):
-        global latest,pending
+        global latest,pending,vision_epoch,vision_value,vision_stamp,vision_previous
         path=urlsplit(self.path).path
         if path == '/api/vision': return self.vision()
+        if path == '/api/vision/stop':
+            if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
+            with lock:
+                vision_epoch+=1; vision_value=None; vision_stamp=0; vision_previous='idle'
+            return self.reply(200,{'ok':True})
         if path not in ('/api/telemetry','/api/command'): return self.reply(404,{'error':'Not found'})
         if not authorized(self.headers.get('Authorization',''),DEVICE_TOKEN if path=='/api/telemetry' else DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
         try:
@@ -114,6 +138,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,OSError): return self.reply(400,{'error':'Invalid JSON'})
         if path=='/api/command':
             mode=p.get('mode')
+            if mode=='heater': return self.reply(409,{'error':'Heater output disabled; heating demand is displayed only'})
             if mode not in ('off','fan','heater'): return self.reply(400,{'error':'Invalid mode'})
             with lock:
                 if mode!='off' and (latest is None or time.time()-latest['timestamp']>20 or latest['hardware_enabled'] is not True or latest['temperature'] is None): return self.reply(409,{'error':'Pico not ready'})
@@ -138,11 +163,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,KeyError): return self.reply(400,{'error':'Invalid telemetry'})
         with lock:
             latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'requested':requested,'fault_latched':fault,'response_seconds':response,'timestamp':time.time()}
+            demand,lease_ms=camera_demand(t,fault)
             mode='none'
             if pending:
                 wanted,expiry=pending; pending=None
                 if time.monotonic()<=expiry and (wanted=='off' or (enabled and t is not None and not fault and 0<=t<FAULT and ((wanted=='fan' and requested=='fan') or (wanted=='heater' and test and requested=='heater' and t<HEATER_ON_BELOW)))): mode=wanted
-        return self.reply(200,{'ok':True},mode=mode)
+        return self.reply(200,{'ok':True},mode=mode,demand=demand,lease_ms=lease_ms)
 
 if __name__=='__main__':
     if len(DEVICE_TOKEN)<24 or len(DASHBOARD_TOKEN)<24 or DEVICE_TOKEN==DASHBOARD_TOKEN: raise SystemExit('Configure distinct tokens (24+ characters)')

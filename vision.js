@@ -4,7 +4,7 @@
  const canvas=document.createElement('canvas'); let running=false,gen=0,timer=null,active=null;
  const msg=s=>$v('visionMessage').textContent=s;
  function clear(){ $v('visionTemp').textContent='— °C'; $v('visionDecision').textContent='Not connected'; }
- function halt(){ if(running)window.analytics?.cameraStopped();running=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;stop.disabled=true;clear();msg('Model stopped. No snapshots are being sent.'); }
+ function halt(){ if(running){window.analytics?.cameraStopped();if(token)fetch("/api/vision/stop",{method:"POST",headers:{Authorization:"Bearer "+token},keepalive:true}).catch(()=>{});}running=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;stop.disabled=true;clear();msg('Model stopped. No snapshots are being sent.'); }
  function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),3000); }
  async function tick(g){
   if(!running||gen!==g)return;
@@ -21,7 +21,7 @@
     $v('visionTemp').textContent=typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':'— °C';
     $v('visionDecision').textContent=j.decision||'No reading';
     window.analytics?.vision(j,sent,perfSent);
-    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Advisory only.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (limit '+j.max_difference+' °C)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
+    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Fan demand only; heater disabled.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (limit '+j.max_difference+' °C)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
    }finally{clearTimeout(timeout);if(active===controller)active=null;}
   }catch(e){if(gen===g&&running){clear();window.analytics?.visionError();msg('Vision: '+e.message);}}
   finally{schedule(g);}
