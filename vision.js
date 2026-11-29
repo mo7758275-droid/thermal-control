@@ -20,7 +20,7 @@
     const j=await r.json();if(gen!==g||!running)return;if(!r.ok)throw Error(j.error||'HTTP '+r.status);
     $v('visionTemp').textContent=typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':'— °C';
     $v('visionDecision').textContent=j.decision||'No reading';
-    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Advisory only.':'Point the camera at the full dial; check lighting and focus.');
+    msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Advisory only.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (limit '+j.max_difference+' °C)':j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
    }finally{clearTimeout(timeout);if(active===controller)active=null;}
   }catch(e){if(gen===g&&running){clear();msg('Vision: '+e.message);}}
   finally{schedule(g);}

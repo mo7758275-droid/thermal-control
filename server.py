@@ -8,7 +8,30 @@ DASHBOARD_TOKEN = os.getenv('DASHBOARD_TOKEN', '')
 lock = threading.Lock()
 latest = None
 pending = None
-vision_lock = threading.Lock() 
+vision_lock = threading.Lock()
+TARGET = 40.0
+HEATER_ON_BELOW = 38.0
+FAN_ON = 41.0
+FAN_OFF = 39.0
+FAULT = 48.0
+MAX_DIFFERENCE = 5.0  # provisional, advisory only
+RESPONSE_STEP = 0.5
+UNIT = '°C'
+
+def thermal_decision(t, previous='idle'):
+    if t is None or not 0 <= t <= 100:
+        return 'fault'
+    if t >= FAULT or previous == 'fault':
+        return 'fault'
+    if t >= FAN_ON or (previous == 'fan' and t > FAN_OFF):
+        return 'fan'
+    if t < HEATER_ON_BELOW or (previous == 'heater' and t < TARGET):
+        return 'heater'
+    return 'idle'
+
+vision_previous = 'idle'
+vision_stamp = 0.0
+ 
 
 def authorized(header, token):
     return bool(len(token)>=24 and hmac.compare_digest(header.encode(), ('Bearer '+token).encode()))
@@ -26,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':3})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':4})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
@@ -39,6 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             name,mime=assets[path]; return self.reply(200,(PUBLIC/name).read_bytes(),mime)
         return self.reply(404,{'error':'Not found'})
     def vision(self):
+        global vision_previous, vision_stamp
         if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN):
             return self.reply(401, {'error':'Unauthorized'})
         try:
@@ -52,6 +76,23 @@ class Handler(BaseHTTPRequestHandler):
         try:
             from gauge_model import predict_jpeg
             result=predict_jpeg(frame)
+            gauge=result.get('temperature')
+            with lock:
+                s=None if latest is None or time.time()-latest['timestamp']>20 else dict(latest)
+                now=time.monotonic()
+                if gauge is None or now-vision_stamp>15: vision_previous='idle'
+                if gauge is not None:
+                    vision_previous=thermal_decision(gauge, vision_previous if vision_previous!='fault' else 'idle')
+                    vision_stamp=now
+                    result['decision']={'heater':'Heating suggested','fan':'Cooling suggested','idle':'Hold / idle suggested','fault':'FAULT - stop test'}[vision_previous]
+                    if s and s['temperature'] is not None:
+                        result['difference']=round(abs(gauge-s['temperature']),2)
+                        if s.get('fault_latched') or s['temperature']>=FAULT or gauge>=FAULT:
+                            result['decision']='FAULT - stop test'
+                        elif result['difference']>MAX_DIFFERENCE:
+                            result['decision']='Sensor / camera mismatch - check gauge'
+                    result['max_difference']=MAX_DIFFERENCE
+                    result['sensor_available']=bool(s and s['temperature'] is not None)
             return self.reply(200,result)
         except ValueError: return self.reply(400,{'error':'Invalid JPEG frame'})
         except Exception as e:
@@ -76,7 +117,10 @@ class Handler(BaseHTTPRequestHandler):
             if mode not in ('off','fan','heater'): return self.reply(400,{'error':'Invalid mode'})
             with lock:
                 if mode!='off' and (latest is None or time.time()-latest['timestamp']>20 or latest['hardware_enabled'] is not True or latest['temperature'] is None): return self.reply(409,{'error':'Pico not ready'})
-                if mode=='heater' and (not latest['heater_test'] or not 0<=latest['temperature']<30): return self.reply(409,{'error':'Heater relay test unavailable or temperature cutoff'})
+                if mode=='heater' and (not latest['heater_test'] or not 0<=latest['temperature']<HEATER_ON_BELOW): return self.reply(409,{'error':'Heater relay test unavailable or temperature cutoff'})
+                if mode!='off' and (latest.get('fault_latched') or latest['temperature']>=FAULT): return self.reply(409,{'error':'Temperature fault'})
+                if mode=='fan' and latest.get('requested')!='fan': return self.reply(409,{'error':'Fan test requires cooling demand'})
+                if mode=='heater' and latest.get('requested')!='heater': return self.reply(409,{'error':'Heater test requires heating demand'})
                 pending=(mode,time.monotonic()+10)
             return self.reply(200,{'ok':True,'queued':mode})
         try:
@@ -85,14 +129,19 @@ class Handler(BaseHTTPRequestHandler):
             if type(enabled) is not bool: raise ValueError()
             fan=p.get('fan') if enabled else None; heater=p.get('heater') if enabled else None
             test=p.get('heater_test') is True and enabled
+            requested=p.get('requested','unknown')
+            if requested not in ('heater','fan','idle','fault','unknown'): raise ValueError()
+            fault=p.get('fault_latched') is True
+            response=p.get('response_seconds')
+            if response is not None and (type(response) not in (int,float) or not math.isfinite(response) or response<0): raise ValueError()
             if enabled and (type(fan) is not bool or type(heater) is not bool or (fan and heater) or (heater and not test)): raise ValueError()
         except (ValueError,TypeError,KeyError): return self.reply(400,{'error':'Invalid telemetry'})
         with lock:
-            latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'timestamp':time.time()}
+            latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'requested':requested,'fault_latched':fault,'response_seconds':response,'timestamp':time.time()}
             mode='none'
             if pending:
                 wanted,expiry=pending; pending=None
-                if time.monotonic()<=expiry and (wanted=='off' or (enabled and t is not None and (wanted=='fan' or (test and 0<=t<30)))): mode=wanted
+                if time.monotonic()<=expiry and (wanted=='off' or (enabled and t is not None and not fault and 0<=t<FAULT and ((wanted=='fan' and requested=='fan') or (wanted=='heater' and test and requested=='heater' and t<HEATER_ON_BELOW)))): mode=wanted
         return self.reply(200,{'ok':True},mode=mode)
 
 if __name__=='__main__':
