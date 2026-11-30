@@ -120,21 +120,26 @@ el('timExport').onclick=()=>{const q=timingCalc(d.rows,d.controlCommands||[],d.b
 
 // V30: observation-only response measurements. No simulated numbers.
 function responseCalc(rows,markers=[]){
- const out={heater:[],fan:[],fault:[],method:'DS18B20 fresh telemetry; first observed GPIO ON to first observed ±0.5°C; fault marker to reported protective state and both GPIOs OFF'};
+ const out={heater:[],fan:[],fault:[],method:'Fresh raw DS18B20 telemetry; observed GPIO edge trials and already-ON observation windows kept separate; first observed ±0.5°C; fault marker to protective state and both outputs OFF'};
  const pins=r=>[0,1].includes(r.heater)&&[0,1].includes(r.fan)&&!(r.heater&&r.fan);
  const normal=r=>pins(r)&&r.paused===false&&r.state!=='FAULT'&&r.pico_state!=='FAULT'&&valid(r.ref_c);
  const fresh=[]; let lastStamp=null;
- for(const r of rows){if(!r.sensor_received_at||r.sensor_received_at===lastStamp||!pins(r)||!valid(r.time_s))continue;const ms=Date.parse(r.sensor_received_at);if(!valid(ms))continue;lastStamp=r.sensor_received_at;fresh.push({...r,ms});}
+ for(const r of rows){if(!r.sensor_received_at||r.sensor_received_at===lastStamp||!valid(r.time_s))continue;const ms=Date.parse(r.sensor_received_at);if(!valid(ms))continue;lastStamp=r.sensor_received_at;fresh.push({...r,ms});}
+ const waterMarks=rows.filter(x=>x.event==='water_added').map(x=>x.time_s);
  for(const k of ['heater','fan']){
   let prev=null,trial=null;
+  const finish=reason=>{if(trial&&trial.status==='Measuring')trial.status=reason;trial=null;};
   for(const r of fresh){
-   const continuous=prev&&r.boot_id&&r.boot_id===prev.boot_id&&r.ms>prev.ms&&r.ms-prev.ms<=12000;
-   if(!continuous||!normal(r)){
-    if(trial&&trial.status==='Measuring')trial.status='Incomplete: fault / pause / telemetry gap';trial=null;prev=r;continue;
+   const continuous=Boolean(prev&&r.boot_id&&r.boot_id===prev.boot_id&&r.ms>prev.ms&&r.ms-prev.ms<=12000);
+   if(!continuous)finish('Incomplete: telemetry gap / reboot');
+   if(!normal(r)||!r.boot_id){finish('Incomplete: fault / pause / invalid telemetry');prev=r;continue;}
+   if(r[k]===0){finish('Incomplete: OFF before 0.5°C');prev=r;continue;}
+   if(!trial){const edge=continuous&&normal(prev)&&prev[k]===0;trial={trial:out[k].length+1,start_kind:edge?'Observed ON edge':'Already ON / first observed sample',start_s:r.time_s,start_ms:r.ms,start_temp:r.ref_c,end_temp:r.ref_c,max_change_c:0,response_s:null,status:'Measuring'};out[k].push(trial);}
+   if(trial.status==='Measuring'){
+    const waterAdded=waterMarks.some(t=>t>trial.start_s&&t<=r.time_s);
+    if(waterAdded){trial.status='Incomplete: water added during interval';}
+    else {const delta=k==='heater'?r.ref_c-trial.start_temp:trial.start_temp-r.ref_c;trial.end_temp=r.ref_c;trial.max_change_c=Math.max(trial.max_change_c,delta);if(delta>=0.5){trial.response_s=+((r.ms-trial.start_ms)/1000).toFixed(3);trial.status='Complete';}}
    }
-   if(r[k]===0){if(trial&&trial.status==='Measuring')trial.status='Incomplete: OFF before 0.5°C';trial=null;}
-   else if(normal(prev)&&prev[k]===0){trial={trial:out[k].length+1,start_s:r.time_s,start_ms:r.ms,start_temp:r.ref_c,end_temp:null,response_s:null,status:'Measuring'};out[k].push(trial);}
-   if(trial&&trial.status==='Measuring'&&r[k]===1){const delta=k==='heater'?r.ref_c-trial.start_temp:trial.start_temp-r.ref_c;if(delta>=0.5){trial.end_temp=r.ref_c;trial.response_s=+((r.ms-trial.start_ms)/1000).toFixed(3);trial.status='Complete';}}
    prev=r;
   }
   if(trial&&trial.status==='Measuring')trial.status='Not yet observed';
@@ -155,13 +160,13 @@ function responseCalc(rows,markers=[]){
  return out;
 }
 const responseSection=document.createElement('section');responseSection.className='card an-card';responseSection.id='experimentalResponseTime';
-responseSection.innerHTML=`<h2>Experimental Response Time · 0.5°C</h2><p class="an-note">Separate measured results. Heater and fan use raw DS18B20 readings, unique telemetry samples and observed GPIO ON edges; not electrical relay verification. Fault timing uses the marked test trigger and observed Pico feedback. Missing measurements are not zero.</p><div class="an-actions"><button id="respCameraTest" class="btn btn-ghost">Camera-stop test (loads disconnected)</button><button id="respFaultMark" class="btn btn-ghost">Mark external fault trigger</button><button id="respExport" class="btn btn-ghost">Export response CSV</button></div><p id="respNotice" class="an-note"></p><div class="an-grid"><article class="card an-card"><h3>18 · Heater response (+0.5°C)</h3><div id="tim_respH" class="an-chart"></div></article><article class="card an-card"><h3>19 · Fan response (−0.5°C)</h3><div id="tim_respF" class="an-chart"></div></article><article class="card an-card an-wide"><h3>20 · Fault response</h3><div id="tim_respX" class="an-chart"></div></article></div><div id="respTable"></div>`;
+responseSection.innerHTML=`<h2>Experimental Response Time · 0.5°C</h2><p class="an-note">Separate measured results. Heater and fan use raw DS18B20 readings, unique telemetry samples; ON-edge trials and already-ON observation windows are distinguished. Neither verifies electrical load switching. Fault timing uses the marked test trigger and observed Pico feedback. Missing measurements are not zero.</p><div class="an-actions"><button id="respCameraTest" class="btn btn-ghost">Camera-stop test (loads disconnected)</button><button id="respFaultMark" class="btn btn-ghost">Mark external fault trigger</button><button id="respExport" class="btn btn-ghost">Export response CSV</button></div><p id="respNotice" class="an-note"></p><div class="an-grid"><article class="card an-card"><h3>18 · Heater response (+0.5°C)</h3><div id="tim_respH" class="an-chart"></div></article><article class="card an-card"><h3>19 · Fan response (−0.5°C)</h3><div id="tim_respF" class="an-chart"></div></article><article class="card an-card an-wide"><h3>20 · Fault response</h3><div id="tim_respX" class="an-chart"></div></article></div><div id="respTable"></div>`;
 page.append(responseSection);
 const responseJump=document.createElement('button');responseJump.type='button';responseJump.className='btn btn-primary';responseJump.textContent='Go to Experimental Response Time';responseJump.id='responseJump';
 function openResponse(){open(true);responseSection.scrollIntoView({behavior:'smooth',block:'start'});}
 responseJump.onclick=openResponse;el('anExport').after(responseJump);el('responseTab').onclick=openResponse;
 
-let respNotice='Start recording before the tests. Use only disconnected-load fault tests.';
+let respNotice='Start recording before switching ON for full response timing. Already-ON intervals are measured separately. Use only disconnected-load fault tests.';
 function responseMarker(type){
  if(!recording||!sensorFresh()||!cameraFresh()||sensor.paused!==false||sensor.fault_latched||sensor.requested==='fault'||monitorFault){respNotice='A fresh, normal, unpaused baseline is required. Start recording and restore normal control first.';dirty=true;render();return;}
  if(!confirm('Confirm the heater and fan power loads are physically disconnected for this fault test.'))return;
@@ -171,12 +176,12 @@ function responseMarker(type){
 }
 el('respCameraTest').onclick=()=>responseMarker('Camera stop');el('respFaultMark').onclick=()=>responseMarker('External fault');
 function responseRender(){const q=responseCalc(d.rows,d.responseFaultMarkers||[]);el('respNotice').textContent=respNotice;el('respCameraTest').disabled=!recording;el('respFaultMark').disabled=!recording;
- for(const [k,id,color,note] of [['heater','respH',COLORS.heat,'Observed GPIO ON → first fresh raw sensor sample +0.5°C.'],['fan','respF',COLORS.fan,'Observed GPIO ON → first fresh raw sensor sample −0.5°C.']])timingBars(id,q[k].map(x=>({label:'Trial '+x.trial,value:x.response_s,color})),note);
+ for(const [k,id,color,note] of [['heater','respH',COLORS.heat,'Observed ON edge or first already-ON sample → raw sensor +0.5°C.'],['fan','respF',COLORS.fan,'Observed ON edge or first already-ON sample → raw sensor −0.5°C.']])timingBars(id,q[k].map(x=>({label:'Trial '+x.trial+(x.start_kind==='Observed ON edge'?' · edge':' · already ON'),value:x.response_s,color})),note);
  timingBars('respX',q.fault.flatMap(x=>[{label:'Trial '+x.trial+' · detected',value:x.detection_s,color:COLORS.err},{label:'Trial '+x.trial+' · both OFF',value:x.response_s,color:COLORS.state}]),'Marker → observed protective state / both GPIOs OFF. Deliberate camera stop includes the stop request, network and polling; not spontaneous failure latency. External trigger may include operator timing.');
- const summary=['heater','fan','fault'].map(k=>{const a=q[k].filter(x=>valid(x.response_s));return [k,a.length,a.length?fmt(mean(a.map(x=>x.response_s)),3)+' s':'Not measurable',q[k].length];});
- el('respTable').innerHTML='<h3>Response summary</h3>'+table(['Test','Measured trials','Mean observed response','Recorded trials'],summary)+['heater','fan'].map(k=>'<h3>'+k+' trials</h3>'+table(['Trial','Start °C','End °C','Response s','Status'],q[k].map(x=>[x.trial,fmt(x.start_temp),fmt(x.end_temp),fmt(x.response_s,3),x.status]))).join('')+'<h3>Fault trials</h3>'+table(['Trial','Trigger','Detection observed s','Both OFF s','Status'],q.fault.map(x=>[x.trial,x.test,fmt(x.detection_s,3),fmt(x.response_s,3),x.status]));
+ const summary=['heater','fan'].flatMap(k=>['Observed ON edge','Already ON / first observed sample'].map(kind=>{const all=q[k].filter(x=>x.start_kind===kind),a=all.filter(x=>valid(x.response_s));return [k+' · '+kind,a.length,a.length?fmt(mean(a.map(x=>x.response_s)),3)+' s':'Not measurable',all.length];}));const f=q.fault.filter(x=>valid(x.response_s));summary.push(['fault',f.length,f.length?fmt(mean(f.map(x=>x.response_s)),3)+' s':'Not measurable',q.fault.length]);
+ el('respTable').innerHTML='<h3>Response summary</h3>'+table(['Test','Measured trials','Mean observed response','Recorded trials'],summary)+['heater','fan'].map(k=>'<h3>'+k+' trials</h3>'+table(['Trial','Start type','Start °C','Last °C','Max change °C','Response s','Status'],q[k].map(x=>[x.trial,x.start_kind,fmt(x.start_temp),fmt(x.end_temp),fmt(x.max_change_c,3),fmt(x.response_s,3),x.status]))).join('')+'<h3>Fault trials</h3>'+table(['Trial','Trigger','Detection observed s','Both OFF s','Status'],q.fault.map(x=>[x.trial,x.test,fmt(x.detection_s,3),fmt(x.response_s,3),x.status]));
 }
-el('respExport').onclick=()=>{const q=responseCalc(d.rows,d.responseFaultMarkers||[]);const rows=['heater','fan','fault'].flatMap(k=>q[k].map(x=>({type:k,...x})));download('thermal_response_times.csv',csv(['type','trial','test','start_s','start_temp','end_temp','detection_s','response_s','heater_off','status'],rows),'text/csv;charset=utf-8');};
+el('respExport').onclick=()=>{const q=responseCalc(d.rows,d.responseFaultMarkers||[]);const rows=['heater','fan','fault'].flatMap(k=>q[k].map(x=>({type:k,...x})));download('thermal_response_times.csv',csv(['type','trial','test','start_kind','start_s','start_temp','end_temp','max_change_c','detection_s','response_s','heater_off','status'],rows),'text/csv;charset=utf-8');};
 
  function render(){if(!view||!dirty)return;dirty=false;
   el('anCam').textContent=cameraFresh()?fmt(camera.c)+'°C':'—';el('anRef').textContent=sensorFresh()?fmt(sensor.temperature)+'°C':'—';el('anErr').textContent=pair()?fmt(Math.abs(camera.c-sensor.temperature))+'°C':'—';el('anState').textContent=monitorFault?'FAULT':cameraFresh()?calculatedDemand:'UNKNOWN';
