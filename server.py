@@ -12,7 +12,7 @@ vision_lock = threading.Lock()
 TARGET = 40.0
 HEATER_ON_BELOW = 40.0
 FAN_ON = 40.0
-FAN_OFF = 38.0
+FAN_OFF = 40.0
 FAULT = 48.0
 MAX_DIFFERENCE = 5.0  # diagnostic reference only; not a control threshold
 RESPONSE_STEP = 0.5
@@ -23,9 +23,9 @@ def thermal_decision(t, previous='idle'):
         return 'fault'
     if t >= FAULT or previous == 'fault':
         return 'fault'
-    if t >= FAN_ON or (previous == 'fan' and t > FAN_OFF):
+    if t > FAN_ON:
         return 'fan'
-    if t < HEATER_ON_BELOW or (previous == 'heater' and t < TARGET):
+    if t < HEATER_ON_BELOW:
         return 'heater'
     return 'idle'
 
@@ -73,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':28,'target':TARGET,'fan_on':FAN_ON,'fan_off':FAN_OFF,'difference_monitor_only':True})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':30,'fan_on_comparison':'>','fan_off_comparison':'<=','target':TARGET,'fan_on':FAN_ON,'fan_off':FAN_OFF,'difference_monitor_only':True})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock: sample = None if latest is None else dict(latest)
