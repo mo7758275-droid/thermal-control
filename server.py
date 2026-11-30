@@ -8,6 +8,12 @@ DASHBOARD_TOKEN = os.getenv('DASHBOARD_TOKEN', '')
 lock = threading.Lock()
 latest = None
 pending = None
+armed_boot = None
+control_epoch = 0
+last_telemetry_mono = None
+# A deliberate start arms only the current Pico boot. OFF is persistent.
+# Recover a paused fan within a continuously fresh session; never auto-restart heat.
+SESSION_TELEMETRY_MAX_GAP = 8.0
 vision_lock = threading.Lock()
 TARGET = 40.0
 HEATER_ON_BELOW = 40.0
@@ -73,10 +79,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':30,'fan_on_comparison':'>','fan_off_comparison':'<=','target':TARGET,'fan_on':FAN_ON,'fan_off':FAN_OFF,'difference_monitor_only':True})
+        if path == '/health': return self.reply(200, {'ok':True,'configured':len(DEVICE_TOKEN)>=24 and len(DASHBOARD_TOKEN)>=24 and DEVICE_TOKEN!=DASHBOARD_TOKEN,'version':31,'session_control':True,'fan_on_comparison':'>','fan_off_comparison':'<=','target':TARGET,'fan_on':FAN_ON,'fan_off':FAN_OFF,'difference_monitor_only':True})
         if path == '/api/status':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
-            with lock: sample = None if latest is None else dict(latest)
+            with lock:
+                sample = None if latest is None else dict(latest)
+                if sample is not None:
+                    sample['session_armed'] = bool(armed_boot and armed_boot == sample.get('boot_id'))
             if sample is None or time.time()-sample['timestamp']>20:
                 return self.reply(200,{'connected':False,'temperature':None,'fan':None,'heater':None,'hardware_enabled':False,'heater_test':False})
             sample['connected']=True
@@ -86,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
             name,mime=assets[path]; return self.reply(200,(PUBLIC/name).read_bytes(),mime)
         return self.reply(404,{'error':'Not found'})
     def vision(self):
-        global vision_previous, vision_stamp, vision_value
+        global vision_previous, vision_stamp, vision_value, armed_boot, pending, control_epoch
         if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN):
             return self.reply(401, {'error':'Unauthorized'})
         received=time.monotonic()
@@ -108,12 +117,17 @@ class Handler(BaseHTTPRequestHandler):
                 now=time.monotonic()
                 if epoch != vision_epoch:
                     return self.reply(409, {'error':'Vision session stopped'})
+                if now-vision_stamp>VISION_TTL:
+                    armed_boot=None; pending=None; control_epoch+=1
                 if type(gauge) not in (int,float) or not math.isfinite(gauge) or not 0<=gauge<=100 or now-received>=VISION_TTL:
                     vision_value=None; vision_stamp=0; vision_previous='idle'
+                    armed_boot=None; pending=None; control_epoch+=1
                 else:
                     if now-vision_stamp>VISION_TTL or vision_previous=='fault': vision_previous='idle'
                     vision_previous=thermal_decision(gauge,vision_previous)
                     vision_value=gauge; vision_stamp=received
+                    if vision_previous=='fault':
+                        armed_boot=None; pending=None; control_epoch+=1
                     result['decision']={'heater':'Heating requested (hardware interlocks apply)','fan':'Cooling requested','idle':'Hold / idle','fault':'FAULT - stop test'}[vision_previous]
                     if s and s['temperature'] is not None:
                         result['difference']=round(abs(gauge-s['temperature']),2)
@@ -124,6 +138,7 @@ class Handler(BaseHTTPRequestHandler):
                     result['max_difference']=MAX_DIFFERENCE
                     result['difference_monitor_only']=True
                     result['sensor_available']=bool(s and s['temperature'] is not None)
+                result['control_epoch']=control_epoch
             return self.reply(200,result)
         except ValueError: return self.reply(400,{'error':'Invalid JPEG frame'})
         except Exception as e:
@@ -131,14 +146,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503,{'error':'Model unavailable; check Railway logs'})
         finally: vision_lock.release()
     def do_POST(self):
-        global latest,pending,vision_epoch,vision_value,vision_stamp,vision_previous
+        global latest,pending,vision_epoch,vision_value,vision_stamp,vision_previous,armed_boot,last_telemetry_mono,control_epoch
         path=urlsplit(self.path).path
         if path == '/api/vision': return self.vision()
         if path == '/api/vision/stop':
             if not authorized(self.headers.get('Authorization',''),DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
             with lock:
                 vision_epoch+=1; vision_value=None; vision_stamp=0; vision_previous='idle'
-                pending=('off',time.monotonic()+10)
+                armed_boot=None; pending=None; control_epoch+=1
             return self.reply(200,{'ok':True})
         if path not in ('/api/telemetry','/api/command'): return self.reply(404,{'error':'Not found'})
         if not authorized(self.headers.get('Authorization',''),DEVICE_TOKEN if path=='/api/telemetry' else DASHBOARD_TOKEN): return self.reply(401,{'error':'Unauthorized'})
@@ -154,12 +169,17 @@ class Handler(BaseHTTPRequestHandler):
             if mode not in ('off','auto'): return self.reply(400,{'error':'Use ON (automatic control) or OFF; no manual heating override'})
             with lock:
                 if mode=='auto':
-                    if latest is None or time.time()-latest['timestamp']>10 or latest['hardware_enabled'] is not True:
+                    if 'control_epoch' in p and (type(p['control_epoch']) is not int or p['control_epoch']!=control_epoch):
+                        return self.reply(409,{'error':'Control session changed; explicit restart required'})
+                    if latest is None or time.time()-latest['timestamp']>8 or latest['hardware_enabled'] is not True or not latest.get('boot_id'):
                         return self.reply(409,{'error':'Pico not ready'})
                     demand,remain,reason=demand_details(latest['temperature'],latest.get('fault_latched',False))
                     if demand not in ('heater','fan','idle') or remain<1500:
                         return self.reply(409,{'error':'ON blocked: '+reason+'; fresh camera and valid safety reference required'})
-                pending=(mode,time.monotonic()+10)
+                if mode=='off':
+                    armed_boot=None; pending=None; control_epoch+=1
+                else:
+                    pending=('auto',time.monotonic()+10,latest['boot_id'])
             return self.reply(200,{'ok':True,'queued':mode})
         try:
             t=p['temperature']; enabled=p['hardware_enabled']
@@ -187,11 +207,29 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             latest={'temperature':t,'fan':fan,'heater':heater,'hardware_enabled':enabled,'heater_test':test,'heater_enabled':heater_enabled,'paused':paused,'requested':requested,'fault_latched':fault,'response_seconds':response,'boot_id':boot_id,'uptime_ms':uptime,**boot_timing,'timestamp':time.time()}
             demand,lease_ms,reason=demand_details(t,fault)
-            mode='none'
+            now_mono=time.monotonic()
+            valid_session = enabled and not fault and bool(boot_id) and demand in ('heater','fan','idle') and lease_ms>0
+            continuous = last_telemetry_mono is not None and 0 <= now_mono-last_telemetry_mono <= SESSION_TELEMETRY_MAX_GAP
+            last_telemetry_mono=now_mono
+            if not valid_session or not continuous or armed_boot != boot_id:
+                if armed_boot is not None: control_epoch+=1
+                armed_boot=None
+            mode='off' if armed_boot is None else 'none'
             if pending:
-                wanted,expiry=pending; pending=None
-                if time.monotonic()<=expiry and (wanted=='off' or (wanted=='auto' and enabled and not fault and demand in ('heater','fan','idle') and lease_ms>=1500)):
-                    mode=wanted
+                wanted,expiry,expected_boot=pending; pending=None
+                if wanted=='auto' and now_mono<=expiry and expected_boot==boot_id and valid_session and continuous and lease_ms>=1500:
+                    armed_boot=boot_id
+                    mode='auto'
+            if armed_boot is not None and mode!='auto' and paused:
+                if demand=='fan' and lease_ms>=1500:
+                    mode='auto'  # Fan-only recovery on fresh authenticated grant in same armed session.
+                elif demand=='fan':
+                    mode='none'  # Wait for another fresh grant, remain paused.
+                else:
+                    armed_boot=None; control_epoch+=1; mode='off'  # Never auto-restart heat after a pause.
+            if armed_boot is None:
+                mode='off'
+                if not valid_session: pending=None
         return self.reply(200,{'ok':True},mode=mode,demand=demand,lease_ms=lease_ms,reason=reason)
 
 if __name__=='__main__':

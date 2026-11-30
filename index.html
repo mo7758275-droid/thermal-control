@@ -24,10 +24,10 @@
                 <div class="camera-model">
                   <span class="card-label">Vision model</span>
                   <dl class="kv"><div><dt>Gauge temperature</dt><dd id="visionTemp">— °C</dd></div><div><dt>Model decision</dt><dd id="visionDecision">Not connected</dd></div></dl>
-                  <p class="hint"><span id="visionMessage">Start the camera, then enable the model to send gauge snapshots to Railway. Camera-based demand; fresh readings and local hardware interlocks required.</span></p>
-                <div class="actions"><button type="button" class="btn btn-primary" id="visionStart">Enable model</button><button type="button" class="btn btn-ghost" id="visionStop" disabled>Stop model</button></div>
+                  <div class="actions"><button type="button" class="btn btn-ghost" id="visionSaveFrame" disabled>Save model input frame (JPEG)</button></div><p class="hint" id="visionFrameInfo">No model input captured yet. Saved locally only when you click.</p><p class="hint"><span id="visionMessage">Start the camera, then enable the model to send gauge snapshots to Railway. Camera-based demand; fresh readings and local hardware interlocks required.</span></p>
+                <div class="actions"><button type="button" class="btn btn-primary" id="visionStart">Enable model + start automatic control</button><button type="button" class="btn btn-ghost" id="visionPreview">Preview only</button><button type="button" class="btn btn-ghost" id="visionStop" disabled>Stop model</button></div>
                 </div>
               </div>
             </div>
             <p class="hint camera-privacy">Camera preview is local until model inference is enabled. While enabled, JPEG snapshots are sent to your authenticated Railway server; this feature does not save frames or send audio.</p>
-          </article></section><section id="analyticsPage" hidden></section></main><script src="camera.js?v=20"></script><script src="dashboard.js?v=20"></script><script src="analytics.js?v=30.1"></script><script src="vision.js?v=30"></script></body></html>
+          </article></section><section id="analyticsPage" hidden></section></main><script src="camera.js?v=20"></script><script src="dashboard.js?v=20"></script><script src="analytics.js?v=30.1"></script><script src="vision.js?v=31"></script></body></html>

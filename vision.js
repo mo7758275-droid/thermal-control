@@ -1,10 +1,14 @@
 "use strict";
 (() => {
  const $v=id=>document.getElementById(id), video=$v('gaugeVideo'), start=$v('visionStart'), stop=$v('visionStop');
- const canvas=document.createElement('canvas'); let running=false,gen=0,timer=null,active=null;
+ const canvas=document.createElement('canvas'); let running=false,gen=0,timer=null,active=null,lastFrame=null,armRequested=false;
+ const saveFrame=$v('visionSaveFrame'), frameInfo=$v('visionFrameInfo'), preview=$v('visionPreview');
+ const armInfo=document.createElement('p');armInfo.className='hint';armInfo.setAttribute('role','status');start.parentElement.after(armInfo);
+ armInfo.textContent='Start automatic control once, or preview without arming. OFF / fault requires a new explicit start.';
+ saveFrame.onclick=()=>{if(!lastFrame)return;const url=URL.createObjectURL(lastFrame.blob),a=document.createElement('a');a.href=url;a.download='gauge-model-input-'+lastFrame.at.replace(/[:.]/g,'-')+'.jpg';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);};
  const msg=s=>$v('visionMessage').textContent=s;
  function clear(){ $v('visionTemp').textContent='— °C'; $v('visionDecision').textContent='Not connected'; }
- function halt(){ if(running){window.analytics?.cameraStopped();if(token)fetch("/api/vision/stop",{method:"POST",headers:{Authorization:"Bearer "+token},keepalive:true}).catch(()=>{});}running=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;stop.disabled=true;clear();msg('Model stopped. No snapshots are being sent.'); }
+ function halt(){ if(running){window.analytics?.cameraStopped();if(token)fetch("/api/vision/stop",{method:"POST",headers:{Authorization:"Bearer "+token},keepalive:true}).catch(()=>{});}running=false;armRequested=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;preview.disabled=false;stop.disabled=true;armInfo.textContent="Automatic control stopped. Explicit restart required.";clear();msg('Model stopped. No snapshots are being sent.'); }
  // Sequential inference, with a shorter wait between completed requests.
  function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),1500); }
  async function tick(g){
@@ -17,16 +21,33 @@
    if(gen!==g||!running)return;if(!blob||blob.size>524288)throw Error('Frame too large');
    const controller=new AbortController();active=controller;const timeout=setTimeout(()=>controller.abort(),5000);
    try{
-    const sent=Date.now();const perfSent=performance.now();const r=await fetch('/api/vision',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'image/jpeg'},body:blob,signal:controller.signal,cache:'no-store'});
+    const sent=Date.now();const perfSent=performance.now();
+    lastFrame={blob,at:new Date(sent).toISOString()};saveFrame.disabled=false;frameInfo.textContent='Latest submitted JPEG: '+canvas.width+' × '+canvas.height+' · '+lastFrame.at+' · awaiting result';
+    const r=await fetch('/api/vision',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'image/jpeg'},body:blob,signal:controller.signal,cache:'no-store'});
     const j=await r.json();if(gen!==g||!running)return;if(!r.ok)throw Error(j.error||'HTTP '+r.status);
+    frameInfo.textContent='Latest submitted JPEG: '+canvas.width+' × '+canvas.height+' · '+lastFrame.at+' · '+(typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':j.decision||'No valid reading')+' · inference request '+Math.round(performance.now()-perfSent)+' ms';
     $v('visionTemp').textContent=typeof j.temperature==='number'?j.temperature.toFixed(2)+' °C':'— °C';
     $v('visionDecision').textContent=j.decision||'No reading';
     window.analytics?.vision(j,sent,perfSent);
+    if(armRequested){
+     armRequested=false;
+     if(!Number.isInteger(j.control_epoch)||typeof j.temperature!=='number'||!Number.isFinite(j.temperature)||j.temperature<0||j.temperature>=48||j.control_reason==='camera_overtemperature'||j.control_reason==='reference_invalid_or_hot'||j.control_reason==='local_fault_latched'){
+      armInfo.textContent='Automatic start blocked: invalid or unsafe reading. Preview only; inspect and restart explicitly.';
+     }else{
+      try{
+       const ar=await fetch('/api/command',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({mode:'auto',control_epoch:j.control_epoch}),signal:AbortSignal.timeout(4000)});
+       const aj=await ar.json();if(gen!==g||!running)return;
+       if(!ar.ok)throw Error(aj.error||'HTTP '+ar.status);
+       armInfo.textContent='Automatic start requested once. Check Pico GPIO feedback. OFF or fault requires explicit restart.';
+      }catch(e){if(gen===g&&running)armInfo.textContent='Start not confirmed: '+e.message+'. Inspect and restart explicitly.';}
+     }
+    }
     msg(j.models?.length?'3 model outputs: '+j.models.join(' / ')+' · Fast sequential refresh; hardware interlocks apply.'+(typeof j.difference==='number'?' · Camera/sensor Δ '+j.difference.toFixed(2)+' °C (diagnostic only)' :j.sensor_available===false?' · Pico offline; no comparison':''):'Point the camera at the full dial; check lighting and focus.');
    }finally{clearTimeout(timeout);if(active===controller)active=null;}
-  }catch(e){if(gen===g&&running){clear();window.analytics?.visionError();msg('Vision: '+e.message);}}
+  }catch(e){if(gen===g&&running){armRequested=false;clear();window.analytics?.visionError();msg('Vision: '+e.message);armInfo.textContent='Vision interrupted. Check control status; no automatic heat restart.';}}
   finally{schedule(g);}
  }
- function begin(){if(running)return true;if(!token||!video.srcObject){msg('Start Camera first.');return false;}running=true;gen++;start.disabled=true;stop.disabled=false;msg('Starting model… first request may take longer.');tick(gen);return true;} start.onclick=begin;window.thermalVision={start:begin,stop:halt};window.addEventListener('thermal-camera-stopped',halt);
+ function begin(arm=false){if(running)return true;if(!token||!video.srcObject){msg('Start Camera first.');return false;}armRequested=arm===true;running=true;gen++;start.disabled=true;preview.disabled=true;stop.disabled=false;armInfo.textContent=armRequested?'Waiting for the first valid model reading before one automatic start request.':'Preview only; no automatic start request.';msg('Starting model… first request may take longer.');tick(gen);return true;} start.onclick=()=>begin(true);preview.onclick=()=>begin(false);window.thermalVision={start:()=>begin(false),stop:halt};window.addEventListener('thermal-camera-stopped',halt);
+ for(const b of document.querySelectorAll('[data-mode="off"]'))b.addEventListener('click',()=>{armRequested=false;armInfo.textContent='OFF requested. Explicit start required.';});
  stop.onclick=halt;$v('cameraStop').addEventListener('click',halt);$v('logout').addEventListener('click',halt);window.addEventListener('pagehide',halt);
 })();
