@@ -1,0 +1,12 @@
+THERMAL LAB V34 — EXISTING REPOSITORY UPDATE
+
+Replace the seven deployment files in the root of your existing thermal-control GitHub repository:
+  index.html, analytics.js, dashboard.js, vision.js, camera.js, analytics.css, server.py
+Keep Dockerfile, styles.css, gauge_model.py, weights_seed*.part* and Railway environment variables unchanged.
+Pico: keep V29 firmware. Server: V31 unchanged (exact GitHub revision checked).
+The /health JSON version remains 31; the web UI is V34.
+
+Clear readings: confirmation required; clears recorded experiment data, calibration, tables, and timing markers in this browser, stops recording, leaves live camera/control unchanged. Export first. It does not reset Pico faults or command outputs. Current live telemetry remains visible.
+
+Checks performed locally: JavaScript syntax, Python compilation, API integration with deterministic inference fixture and simulated Pico telemetry, browser DOM interactions using original 191-row recording and a storage/fetch test bridge, chart tabs, reset cancel/confirm and storage write, empty export, active-record reset, mobile layout, missing-camera feedback. No fixture or simulated readings are included in deployment.
+Live Railway and real camera/Pico/relay operation could not be independently verified. After deploy, check /health, reconnect Pico, and first test with power loads disconnected. Physical protections must remain in place.
