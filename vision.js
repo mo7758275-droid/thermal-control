@@ -10,7 +10,7 @@
  function clear(){ $v('visionTemp').textContent='— °C'; $v('visionDecision').textContent='Not connected'; }
  function halt(){ startIntent++; if(running){window.analytics?.cameraStopped();if(token)fetch("/api/vision/stop",{method:"POST",headers:{Authorization:"Bearer "+token},keepalive:true}).catch(()=>{});}running=false;armRequested=false;gen++;clearTimeout(timer);if(active)active.abort();start.disabled=false;preview.disabled=false;stop.disabled=true;armInfo.textContent="Automatic control stopped. Explicit restart required.";clear();msg('Model stopped. No snapshots are being sent.'); }
  // Sequential inference, with a shorter wait between completed requests.
- function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),1500); }
+ function schedule(g){ if(running&&gen===g)timer=setTimeout(()=>tick(g),300); }
  async function tick(g){
   if(!running||gen!==g)return;
   if(!token||!video.srcObject){halt();msg('Start the camera and sign in before enabling the model.');return;}if(video.readyState<2){schedule(g);return;}
@@ -37,10 +37,10 @@
       const trial=window.analytics?.command('auto');
       try{
        const ar=await fetch('/api/command',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({mode:'auto',control_epoch:j.control_epoch}),signal:AbortSignal.timeout(4000)});
-       const aj=await ar.json();if(gen!==g||!running)return;
+       const aj=await ar.json();if(gen!==g||!running){window.analytics?.ack(trial,false);return;}
        if(!ar.ok)throw Error(aj.error||'HTTP '+ar.status);
        window.analytics?.ack(trial,true);
-       armInfo.textContent='Automatic start requested once. Check Pico GPIO feedback. OFF or fault requires explicit restart.';
+       armInfo.textContent='Auto requested · awaiting Pico confirmation.';
       }catch(e){window.analytics?.ack(trial,false);if(gen===g&&running)armInfo.textContent='Start not confirmed: '+e.message+'. Inspect and restart explicitly.';}
      }
     }
@@ -59,6 +59,7 @@
   }
   if(intent===startIntent)begin(arm);
  }
+ window.addEventListener('thermal-status',e=>{if(!running||armRequested)return;const s=e.detail;if(!s){armInfo.textContent='Pico connection unavailable · check outputs.';return;}if(s.start_pending){armInfo.textContent='Automatic start queued · waiting for fresh grant.';}else if(s.session_armed&&s.connected){armInfo.textContent=s.paused?'Automatic session · Pico paused; check feedback.':'Automatic control active · no ON/OFF needed for normal cycles.';}else if(s.last_control_reason&&s.last_control_reason!=='startup'){armInfo.textContent='Control not armed · '+s.last_control_reason.replaceAll('_',' ')+'. Start AI explicitly to resume.';start.disabled=false;}});
  start.onclick=()=>requestStart(true);preview.onclick=()=>requestStart(false);window.thermalVision={start:()=>begin(false),stop:halt};window.addEventListener('thermal-camera-stopped',halt);
  for(const b of document.querySelectorAll('[data-mode="off"]'))b.addEventListener('click',()=>{startIntent++;armRequested=false;if(!running){start.disabled=false;preview.disabled=false;}armInfo.textContent='OFF requested. Explicit start required.';});
  stop.onclick=halt;$v('cameraStop').addEventListener('click',halt);$v('logout').addEventListener('click',halt);window.addEventListener('pagehide',halt);
