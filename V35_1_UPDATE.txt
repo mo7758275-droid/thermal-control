@@ -1,0 +1,10 @@
+THERMAL LAB V35.1 — UI CONFIRMATION + AUTOMATIC CONTROL
+Upload the seven application files at the root of your existing GitHub repository:
+index.html, analytics.js, analytics.css, camera.js, dashboard.js, vision.js, server.py.
+Keep Dockerfile, styles.css, gauge_model.py, all model weight parts, Railway variables and Pico V29 unchanged. Do not upload the ZIP itself. The server remains V35; only the UI and analytics confirmation behavior changed relative to V35.
+
+Sign in, verify the Pico and safety protections, then press Start automatic control once. No separate System ON button. The AI starts the camera and requests an automatic session after a valid reading. Stop system revokes that session. Preview only does not authorize heating. A fault, stale connection, reboot or protective heating pause requires a fresh explicit start. The existing independent sensor cutoff, local heater permission, hard timer and mutual exclusion are unchanged. Do not run a heater unattended; verify independent thermal and dry-run protection. Test with power loads physically disconnected first.
+
+Clear readings opens a themed confirmation dialog. Cancel and Escape preserve data. Confirm clears the current browser's experimental history, tables and graph data and stops recording, not the live camera or control session. New-recording and disconnected-load fault-test confirmations use the same modal. Export needed data before clearing.
+
+Validation: HTML ID uniqueness and button checks; JS syntax checks (including inline scripts); Python compile; isolated JavaScript unit checks for modal cancellation, acceptance, Escape behavior, reset, and stale session protection; server threshold and safety function checks. Browser end-to-end check could not run due to local browser navigation restrictions. No live Railway, real camera or hardware validation. Health endpoint should still show version 35. Reload using Ctrl+Shift+R after deployment.
